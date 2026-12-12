@@ -474,6 +474,17 @@ Security and privacy
        indicator with a one-click stop; a form submission, a payment or a filled secret field
        needs the user's confirmation; and the agent gets no access to saved passwords, passkeys or
        autofill.
+     - In every mode the user may choose Allow All in the agent's bar, for one session only. It
+       takes a second confirmation that names the agent and says it will then use every site,
+       submit forms, act where password or payment fields hold values and upload files without
+       asking. While it holds, the approval of each site, the confirmations above and the upload
+       question are skipped for that session; the bar says so on every tab the agent controls
+       and offers Ask Again, which ends it and asks again for every site it let through. It ends
+       with the session and is never stored. It never reaches a private space or a site or
+       profile at Lockdown, never types into password fields or reads their values, saved
+       passwords, passkeys or autofill, and keeps every other condition here, the agent's
+       approval of the connection, the file checks, the rate and size limits and the one-click
+       stop included.
      - Turning the setting off closes the listener and ends the session, including cleanup of the
        throwaway profile; in the other modes it releases every tab and leaves the user's data as
        it was.
