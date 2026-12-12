@@ -591,7 +591,12 @@ pub(super) fn bar(ui: Ui) -> AnyElement {
             .collect();
         let surface = secure_surface(Theme::radius_panel()).flex_row().items_center().gap_2().min_h(px(42.)).pl(px(14.)).pr_2().py_1().mb_2();
         let text = browser_core::text::bounded_title(&banner.text);
-        Some(surface.shadow(Theme::elevation(4., 12.)).child(body(text).text_color(Secure::text()).flex_1().truncate()).children(buttons))
+        Some(
+            surface
+                .shadow(Theme::elevation(4., 12.))
+                .child(body(text).text_color(Secure::text()).flex_1().number_of_lines(3).text_overflow(nsh_core::EllipsizeMode::Tail))
+                .children(buttons),
+        )
     })
     .into_element()
 }

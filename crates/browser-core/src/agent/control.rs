@@ -672,6 +672,7 @@ impl<K: Copy + PartialEq, C> Controller<K, C> {
             }
         };
         let prompt = active.held.as_ref().map_or(0, |h| h.id);
+        let text = if everywhere && asking { format!("Allow All is on. {text}") } else { text };
         Some(Banner { text, buttons, asking, prompt })
     }
 
@@ -1515,7 +1516,7 @@ mod tests {
         c.answer(Choice::AllowAll, c.banner().unwrap().prompt, &ctx(&[], 1200));
         c.call(1, None, None, Tool::AskUser { message: "Sign in".into() }, "u", &ctx(&[], 2000));
         let banner = c.banner().unwrap();
-        assert!(banner.buttons.iter().any(|b| b.1 == Choice::AskAgain), "{banner:?}");
+        assert!(banner.buttons.iter().any(|b| b.1 == Choice::AskAgain) && banner.text.starts_with("Allow All is on."), "{banner:?}");
         c.answer(Choice::AskAgain, banner.prompt, &ctx(&[], 2100));
         assert!(c.banner().unwrap().text.contains("The agent asks"), "the question stays");
         assert!(!c.banner().unwrap().buttons.iter().any(|b| b.1 == Choice::AskAgain), "Allow All ended");
