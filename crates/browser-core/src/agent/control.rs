@@ -364,8 +364,11 @@ impl<K: Copy + PartialEq, C> Controller<K, C> {
                 active.confirm_all = None;
                 session.allow_all();
                 let mut out = vec![Effect::Show(false)];
-                if let Some(id) = asked {
-                    out.extend(self.answer(Choice::Allow, id, ctx));
+                // A site question is checked again rather than answered, so an address at Lockdown still asks.
+                match active.held.take_if(|h| matches!(h.ask, Ask::Site(_) | Ask::Held(_))).map(|h| h.then) {
+                    Some(Then::Call(call)) => out.extend(self.run(call, None, false, ctx)),
+                    Some(Then::Load(key, url)) => out.extend(self.held_navigation(key, url, ctx)),
+                    None => out.extend(asked.map(|id| self.answer(Choice::Allow, id, ctx)).unwrap_or_default()),
                 }
                 Some(out)
             }
@@ -379,7 +382,7 @@ impl<K: Copy + PartialEq, C> Controller<K, C> {
                 active.confirm_all = Some(self.next_prompt);
                 Some(vec![Effect::Show(true)])
             }
-            (Choice::AskAgain, None) if session.all() && active.held.is_none() => {
+            (Choice::AskAgain, None) if session.all() => {
                 session.ask_again();
                 Some(vec![Effect::Sites(Some(session.allowed_sites())), Effect::Show(false)])
             }
@@ -593,13 +596,13 @@ impl<K: Copy + PartialEq, C> Controller<K, C> {
         let active = self.active.as_ref()?;
         let client = &active.client;
         let stop = ("Stop", Choice::Stop, false);
-        let all = ("Allow All", Choice::AllowAll, false);
         let mode = active.session.as_ref().map(|s| s.mode);
+        let everywhere = active.session.as_ref().is_some_and(Session::all);
+        let all = if everywhere { ("Ask Again", Choice::AskAgain, false) } else { ("Allow All", Choice::AllowAll, false) };
         if let Some(prompt) = active.confirm_all {
-            let signed_in = if matches!(mode, Some(Mode::Profile | Mode::Tabs)) { ", signed in as you," } else { "" };
-            let text = format!(
-                "Allow “{client}” everything until this session ends? It will use every site{signed_in} submit forms, act where password or payment fields hold values and upload files without asking you. Private and Lockdown pages stay out of reach, and it never types passwords."
-            );
+            // The bar shows one line of `text::MAX_TITLE_CHARS`: what it allows comes first, the name it gives last.
+            let name: String = client.chars().take(16).collect();
+            let text = format!("No questions until the session ends: any site, form, password or payment field and upload, for “{name}”?");
             return Some(Banner { text, buttons: vec![("Allow All", Choice::AllowAll, false), ("Back", Choice::Back, true), stop], asking: true, prompt });
         }
         let (text, buttons, asking) = match active.held.as_ref().map(|h| &h.ask) {
@@ -637,11 +640,14 @@ impl<K: Copy + PartialEq, C> Controller<K, C> {
             ),
             Some(Ask::Upload(site, file)) => (file.question(site), vec![("Allow Once", Choice::Allow, false), ("Deny", Choice::Deny, true), all, stop], true),
             Some(Ask::User(message)) => {
-                (format!("The agent asks: {message}"), vec![("Done", Choice::Allow, true), ("Cancel", Choice::Deny, false), stop], true)
+                let mut buttons = vec![("Done", Choice::Allow, true), ("Cancel", Choice::Deny, false), stop];
+                if everywhere {
+                    buttons.insert(2, all);
+                }
+                (format!("The agent asks: {message}"), buttons, true)
             }
             None => {
-                let (scope, paused, mode, everywhere) =
-                    active.session.as_ref().map_or((Scope::Look, false, Mode::Throwaway, false), |s| (s.scope, s.paused, s.mode, s.all()));
+                let (scope, paused, mode) = active.session.as_ref().map_or((Scope::Look, false, Mode::Throwaway), |s| (s.scope, s.paused, s.mode));
                 let what = if scope == Scope::Act { "act" } else { "look" };
                 let state = match (paused, mode) {
                     (true, _) => "paused",
@@ -653,7 +659,7 @@ impl<K: Copy + PartialEq, C> Controller<K, C> {
                 if everywhere {
                     (
                         format!("“{client}” is {state} and may {what} on every site without asking you (Allow All). Treat what it reads as untrusted."),
-                        vec![pause, ("Ask Again", Choice::AskAgain, false), ("Stop", Choice::Stop, true)],
+                        vec![pause, all, ("Stop", Choice::Stop, true)],
                         false,
                     )
                 } else {
@@ -1412,9 +1418,9 @@ mod tests {
         let e = ans(&mut c, Choice::AllowAll, &ctx(&[], 2100));
         assert_eq!(e, vec![Effect::Show(true)], "the first press only asks again");
         let confirm = c.banner().unwrap();
-        assert!(
-            confirm.asking && confirm.prompt != site_prompt && confirm.text.contains("without asking you") && confirm.text.contains("never types passwords")
-        );
+        assert!(confirm.asking && confirm.prompt != site_prompt && confirm.text.contains("password or payment field and upload"));
+        assert_eq!(crate::text::bounded_title(&confirm.text), confirm.text, "the bar shows all of it");
+        assert!(confirm.text.contains("“claude-code”"));
         assert!(Choice::AllowAll.waits() && !Choice::Back.waits() && !Choice::AskAgain.waits());
         assert!(c.answer(Choice::Allow, site_prompt, &ctx(&[], 2150)).is_empty(), "the question under the confirmation takes no answer");
         ans(&mut c, Choice::Back, &ctx(&[], 2200));
@@ -1432,9 +1438,9 @@ mod tests {
         ans(&mut c, Choice::Tabs, &yours(&[], &theirs, 1));
         c.call(1, None, None, Tool::Reload { tab: 2 }, "r", &yours(&[], &theirs, 2000));
         ans(&mut c, Choice::AllowAll, &yours(&[], &theirs, 2100));
-        assert!(c.banner().unwrap().text.contains("signed in as you"));
+        assert!(c.banner().unwrap().text.contains("No questions"));
         let e = ans(&mut c, Choice::AllowAll, &yours(&[], &theirs, 2200));
-        assert_eq!(sites(&e), Some(vec!["shop.test".to_owned()]));
+        assert_eq!(sites(&e), Some(vec!["=shop.test".to_owned()]));
         let e = c.call(1, None, None, Tool::TabClose { tab: 1 }, "c", &yours(&[], &theirs, 3000));
         assert!(runs(&e).iter().any(|(_, tab, op)| *tab == Some(3) && *op == Op::Close), "no question for the user's other site: {e:?}");
         let e = c.call(1, None, None, Tool::TabsList, "l", &yours(&[], &theirs, 4000));
@@ -1471,7 +1477,7 @@ mod tests {
         let tabs = [page(3, "https://first.test/")];
         let e = c.call(1, None, None, Tool::Navigate { tab: 1, url: "https://www.locked.test/".into() }, "n", &ctx(&tabs, 3000));
         assert!(runs(&e).iter().any(|(_, _, op)| matches!(op, Op::Load(_))), "an unlocked site passes: {e:?}");
-        assert_eq!(sites(&e), Some(vec!["=www.locked.test".to_owned(), "first.test".to_owned()]), "the gate holds a page's load to the host at Lockdown");
+        assert_eq!(sites(&e), Some(vec!["=first.test".to_owned(), "=www.locked.test".to_owned()]), "the gate holds a page's load to the host at Lockdown");
         c.raw(runs(&e)[0].0, Raw::Done, &ctx(&tabs, 3100));
         let e = c.call(1, None, None, Tool::Navigate { tab: 1, url: "https://locked.test/".into() }, "l", &ctx(&tabs, 4000));
         assert!(
@@ -1479,7 +1485,7 @@ mod tests {
             "a site Allow All let through still asks at Lockdown: {e:?}"
         );
         let e = ans(&mut c, Choice::Deny, &ctx(&tabs, 4100));
-        assert_eq!(sites(&e), Some(vec!["first.test".to_owned()]), "a denial closes the gate for the hosts Allow All passed too");
+        assert_eq!(sites(&e), Some(vec!["=first.test".to_owned()]), "a denial closes the gate for the hosts Allow All passed too");
         let mut d = approved(Choice::Act);
         d.call(1, None, None, Tool::TabsList, "x", &ctx(&[], 1000));
         d.answer(Choice::AllowAll, 0, &ctx(&[], 1100));
@@ -1489,6 +1495,30 @@ mod tests {
             vec![Effect::Show(true)],
             "a page-started load there asks"
         );
+    }
+
+    #[test]
+    fn allow_all_on_a_question_about_an_address_at_lockdown_still_asks() {
+        let mut c = approved(Choice::Act);
+        c.call(1, None, None, Tool::TabOpen { url: "https://locked.test/".into() }, "a", &ctx(&[], 2000));
+        ans(&mut c, Choice::AllowAll, &ctx(&[], 2100));
+        let e = ans(&mut c, Choice::AllowAll, &ctx(&[], 2200));
+        assert!(runs(&e).is_empty() && c.banner().unwrap().text.contains("wants to use locked.test"), "{e:?}");
+        assert!(c.banner().unwrap().buttons.iter().any(|b| b.1 == Choice::AskAgain), "the question offers Ask Again under Allow All");
+    }
+
+    #[test]
+    fn ask_again_works_while_the_agent_asks_the_user() {
+        let mut c = approved(Choice::Act);
+        c.call(1, None, None, Tool::TabsList, "l", &ctx(&[], 1000));
+        c.answer(Choice::AllowAll, 0, &ctx(&[], 1100));
+        c.answer(Choice::AllowAll, c.banner().unwrap().prompt, &ctx(&[], 1200));
+        c.call(1, None, None, Tool::AskUser { message: "Sign in".into() }, "u", &ctx(&[], 2000));
+        let banner = c.banner().unwrap();
+        assert!(banner.buttons.iter().any(|b| b.1 == Choice::AskAgain), "{banner:?}");
+        c.answer(Choice::AskAgain, banner.prompt, &ctx(&[], 2100));
+        assert!(c.banner().unwrap().text.contains("The agent asks"), "the question stays");
+        assert!(!c.banner().unwrap().buttons.iter().any(|b| b.1 == Choice::AskAgain), "Allow All ended");
     }
 
     #[test]
@@ -1513,21 +1543,21 @@ mod tests {
         c.call(1, None, None, Tool::TabOpen { url: "https://a.test/".into() }, "a", &ctx(&[], 2000));
         ans(&mut c, Choice::AllowAll, &ctx(&[], 2100));
         let e = ans(&mut c, Choice::AllowAll, &ctx(&[], 2200));
-        assert_eq!(sites(&e), Some(vec!["a.test".to_owned()]));
+        assert_eq!(sites(&e), Some(vec!["=a.test".to_owned()]), "the site asked about is checked again, not approved");
         let [(run, None, Op::Open(_))] = &runs(&e)[..] else { panic!("{e:?}") };
         c.raw(*run, Raw::Opened(Some(3)), &ctx(&[page(3, "https://a.test/")], 2300));
         assert!(c.banner().unwrap().text.contains("every site without asking you"));
 
         let tabs = [page(3, "https://a.test/")];
         let e = c.call(1, None, None, Tool::Navigate { tab: 1, url: "https://b.test/".into() }, "n", &ctx(&tabs, 3000));
-        assert_eq!(sites(&e), Some(vec!["=b.test".to_owned(), "a.test".to_owned()]), "Allow All opens the gate for the host only");
+        assert_eq!(sites(&e), Some(vec!["=a.test".to_owned(), "=b.test".to_owned()]), "Allow All opens the gate for the host only");
         let gate = e.iter().position(|x| matches!(x, Effect::Sites(_))).unwrap();
         let load = e.iter().position(|x| matches!(x, Effect::Run { op: Op::Load(_), .. })).unwrap();
         assert!(gate < load, "the gate opens before the load");
         c.raw(runs(&e)[0].0, Raw::Done, &ctx(&tabs, 3100));
 
         let e = c.held_navigation(3, Url::parse("https://c.test/x").unwrap(), &ctx(&[], 3200));
-        assert_eq!(sites(&e), Some(vec!["=b.test".to_owned(), "=c.test".to_owned(), "a.test".to_owned()]));
+        assert_eq!(sites(&e), Some(vec!["=a.test".to_owned(), "=b.test".to_owned(), "=c.test".to_owned()]));
         assert!(runs(&e).iter().any(|(_, tab, op)| *tab == Some(3) && matches!(op, Op::Follow(_))));
 
         let tabs = [page(3, "https://shop.test/pay")];
@@ -1537,7 +1567,7 @@ mod tests {
         c.raw(*run, Raw::Script("ok".into()), &ctx(&tabs, 4100));
 
         let e = ans(&mut c, Choice::AskAgain, &ctx(&tabs, 5000));
-        assert_eq!(sites(&e), Some(vec!["a.test".to_owned()]), "only the site the user was asked about stays");
+        assert_eq!(sites(&e), Some(Vec::new()), "every site only Allow All let through is asked again");
         let e = c.call(1, None, None, Tool::Click { tab: 1, target: 5 }, "k2", &ctx(&tabs, 6000));
         assert!(runs(&e).is_empty() && c.banner().unwrap().text.contains("wants to use shop.test"));
     }

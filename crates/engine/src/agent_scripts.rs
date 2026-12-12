@@ -35,7 +35,8 @@ pub enum Act<'a> {
         shift: bool,
         meta: bool,
     },
-    /// Move the pointer over the element, for menus and tooltips that open on hover.
+    /// Send hover events to the element, for menus and tooltips a page's scripts open; CSS `:hover`
+    /// does not follow script events.
     Hover,
     /// Fill several fields of the latest snapshot at once, then submit the form of the last text
     /// field filled when `submit` is true; a checkbox or radio takes "true" or "false".
@@ -280,15 +281,24 @@ const run = () => { switch (act.kind) {
         if (sensitive(el) && st.password.has(el) && (key === 'Backspace' || key === 'Delete' || ch)) return 'refused:password';
         const code = ch === ' ' ? 'Space' : ch ? (/^[a-z]$/i.test(ch) ? 'Key' + ch.toUpperCase() : /^\d$/.test(ch) ? 'Digit' + ch : '') : key;
         const init = { key: ch || key, code, ctrlKey: act.ctrl, altKey: act.alt, shiftKey: act.shift, metaKey: act.meta };
+        const splice = (text, step) => {
+            let from = el.selectionStart, to = el.selectionEnd;
+            if (from === null || from === undefined) from = to = el.value.length;
+            if (from === to) { if (step < 0) from = Math.max(0, from - 1); else if (step > 0) to = Math.min(el.value.length, to + 1); }
+            setValue(el, el.value.slice(0, from) + text + el.value.slice(to), ours(el));
+            try { el.setSelectionRange(from + text.length, from + text.length); } catch (e) {}
+        };
+        const typing = editable(el) && !el.isContentEditable && !el.readOnly && !el.disabled;
         const go = fire(el, 'keydown', init);
         if (go && plain) {
             if (key === 'Enter' && el.localName === 'input') submit(el);
             else if (key === 'Enter' && el.localName !== 'textarea' && !el.isContentEditable && el.click) el.click();
             else if (key === 'Tab') { const all = focusables(), at = all.indexOf(el); const next = at < 0 ? all[act.shift ? all.length - 1 : 0] : all[(at + (act.shift ? all.length - 1 : 1)) % all.length]; if (next) next.focus(); }
-            else if (key === 'Backspace' && editable(el) && !el.isContentEditable) setValue(el, el.value.slice(0, -1), ours(el));
+            else if ((key === 'Backspace' || key === 'Delete') && typing) splice('', key === 'Delete' ? 1 : -1);
+            else if ((key === 'Backspace' || key === 'Delete') && el.isContentEditable) document.execCommand(key === 'Delete' ? 'forwardDelete' : 'delete');
             else if (toggles) el.click();
             else if (ch && el.isContentEditable) document.execCommand('insertText', false, ch);
-            else if (ch && editable(el) && !el.readOnly && !el.disabled) setValue(el, el.value + ch, ours(el));
+            else if (ch && typing) splice(ch, 0);
             else if (key === 'PageDown' || key === 'PageUp' || key === 'Space') scrollBy(0, (key === 'PageUp' || (key === 'Space' && act.shift) ? -1 : 1) * innerHeight * 0.9);
             else if ((key === 'Home' || key === 'End') && !editable(el)) scrollTo(scrollX, key === 'Home' ? 0 : document.documentElement.scrollHeight);
         }
@@ -304,12 +314,14 @@ const run = () => { switch (act.kind) {
     }
     case 'fill': {
         const toggle = f => f.localName === 'input' && /^(checkbox|radio)$/.test(f.type);
+        const onOff = value => /^(true|on|yes|1|checked)$/i.test(value.trim()) ? true : /^(false|off|no|0|unchecked)$/i.test(value.trim()) ? false : null;
         const items = act.fields.map(([id, value]) => ({ id, value, f: st.map.get(id) && st.map.get(id).deref() }));
         for (const item of items) {
             const { id, value, f } = item;
             if (!f || !f.isConnected) return 'stale';
             if (sensitive(f) && st.password.has(f)) return 'refused:password';
             if (!(editable(f) || f.localName === 'select' || toggle(f)) || f.readOnly || f.disabled) return 'error:element ' + id + ' is not a field to fill';
+            if (toggle(f) && onOff(value) === null) return 'error:element ' + id + ' takes true or false';
             if (f.localName !== 'select') continue;
             const want = value.trim().toLowerCase();
             item.option = [...f.options].find(o => o.value === value) || [...f.options].find(o => o.label.trim().toLowerCase() === want);
@@ -322,10 +334,13 @@ const run = () => { switch (act.kind) {
             flash(f);
             if (option) setValue(f, option.value, true);
             else if (toggle(f)) {
-                const on = /^(true|on|yes|1|checked)$/i.test(value.trim());
-                if (f.checked !== on) f.click();
+                const on = onOff(value);
+                if (f.checked === on) continue;
+                if (on || f.type === 'checkbox') f.click();
+                else { f.checked = false; f.dispatchEvent(new Event('input', { bubbles: true, composed: true })); f.dispatchEvent(new Event('change', { bubbles: true })); }
             } else {
                 f.focus();
+                if (sensitive(f) && st.password.has(f)) return 'refused:password';
                 if (f.isContentEditable) { document.execCommand('selectAll'); document.execCommand('insertText', false, value); }
                 else setValue(f, value, true);
                 if (f.form || f.closest('form')) last = f;

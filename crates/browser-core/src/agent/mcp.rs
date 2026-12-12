@@ -386,7 +386,7 @@ fn tools() -> Value {
         tool(
             "hover",
             "Hover",
-            "Moves the pointer over an element, to open a menu or tooltip that shows on hover; take a snapshot with `changes` after it.",
+            "Sends pointer and mouse hover events to an element, which open menus and tooltips a page's scripts show on hover; a menu shown only by CSS :hover does not open. Take a snapshot with `changes` after it.",
             schema(json!({ "tab": tab, "element": element }), &["tab", "element"]),
             false,
             false

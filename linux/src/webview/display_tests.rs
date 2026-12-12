@@ -296,7 +296,7 @@ fn fill_hover_and_keys_act_and_allow_all_lifts_only_the_questions_in_a_view() {
     let state = view(ShieldLevel::Standard, "burner:0123456789abcdef0123456789abcdef");
     let web = open(&state);
     let html = "<html><body><form id=\"f\"><input id=\"n\"><select id=\"s\"><option value=\"one\">One</option><option value=\"two\">Two</option></select>\
-        <input type=\"checkbox\" id=\"c\"><input type=\"password\" id=\"p\" value=\"secret\"></form><button id=\"b\">Menu</button><p id=\"out\"></p>\
+        <input type=\"checkbox\" id=\"c\"><input type=\"password\" id=\"p\" value=\"secret\"></form><button id=\"b\">Menu</button><input id=\"e\" value=\"abc\"><input type=\"radio\" id=\"r\" name=\"g\" checked><p id=\"out\"></p>\
         <script>const out = document.getElementById('out'); document.getElementById('b').addEventListener('mouseenter', () => { out.textContent += 'hover;'; });\
         document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); out.textContent += 'submitted;'; });\
         addEventListener('keydown', e => { if (e.ctrlKey && e.key === 'k') out.textContent += 'ctrl-k;'; });</script></body></html>";
@@ -309,6 +309,8 @@ fn fill_hover_and_keys_act_and_allow_all_lifts_only_the_questions_in_a_view() {
     assert!(snapshot.contains("[1] textbox") && snapshot.contains("[3] checkbox") && snapshot.contains("[5] button \"Menu\""), "{snapshot}");
     let fields = [(1, "Ada".to_string()), (2, "Two".to_string()), (3, "true".to_string())];
     let password = [(4, "x".to_string())];
+    let radio = [(7, "false".to_string())];
+    let typo = [(1, "Bob".to_string()), (3, "flase".to_string())];
     let submit = [(1, "Ada".to_string())];
     assert_eq!(run(2, act(Act::Fill { fields: &fields, submit: false }, false)), "confirm", "a filled password field makes a select or checkbox ask");
     assert_eq!(run(3, act(Act::Fill { fields: &fields, submit: false }, true)), "ok", "Allow All does not ask");
@@ -321,6 +323,15 @@ fn fill_hover_and_keys_act_and_allow_all_lifts_only_the_questions_in_a_view() {
     assert_eq!(run(70, act(key("k", true), true)), "ok");
     assert_eq!(run(8, AgentScript::Act { target: 5, act: Act::Hover, confirmed: false, submits: false, trusted: false }.source()), "ok");
     assert_eq!(run(9, values.into()), "Adaz,two,true,ctrl-k;hover;");
+    let edit = "const e = document.getElementById('e'); e.focus(); e.setSelectionRange(1, 2); return 'x';";
+    assert_eq!(run(90, edit.into()), "x");
+    assert_eq!(run(91, act(key("x", false), false)), "ok");
+    assert_eq!(run(92, act(key("Delete", false), false)), "ok");
+    assert_eq!(run(93, "return document.getElementById('e').value;".into()), "ax", "a character replaces the selection and Delete removes the next one");
+    assert_eq!(run(94, act(Act::Fill { fields: &radio, submit: false }, true)), "ok");
+    assert_eq!(run(95, "return String(document.getElementById('r').checked);".into()), "false", "a radio can be cleared");
+    assert_eq!(run(96, act(Act::Fill { fields: &typo, submit: false }, true)), "error:element 3 takes true or false");
+    assert_eq!(run(97, values.into()), "Adaz,two,true,ctrl-k;hover;", "a bad toggle writes nothing");
     assert_eq!(run(10, act(Act::Fill { fields: &submit, submit: true }, false)), "confirm", "submitting asks while the password field holds a value");
     assert_eq!(run(11, act(Act::Fill { fields: &submit, submit: true }, true)), "ok");
     assert_eq!(run(12, values.into()), "Ada,two,true,ctrl-k;hover;submitted;");

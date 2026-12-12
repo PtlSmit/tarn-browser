@@ -34,7 +34,7 @@ Act (each prints what then changed; -q prints only Done)
   type <el> <text> [--submit]
   fill <el> <value> [<el> <value> ...] [--submit]   several fields at once; checkboxes take true or false
   select <el> <option>
-  hover <el>                  for menus and tooltips that open on hover
+  hover <el>                  sends hover events, for menus and tooltips a page's scripts open
   key <key>                   Enter, Tab, Escape, Backspace, Delete, Space, Home, End, PageUp, PageDown,
                               ArrowUp/Down/Left/Right or one character, after Control+, Alt+, Shift+ or Meta+
   scroll [up|down] [el]
