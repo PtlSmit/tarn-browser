@@ -15,9 +15,10 @@ All notable changes to Tarn are documented in this file. The format is based on
   site, submit forms, act where password or payment fields hold values and upload files without
   asking, until the session ends or you press Ask Again. Private and Lockdown pages stay out of
   reach and it still never types passwords.
-- Agents get `fill_form` to fill several fields in one call, `hover`, which sends hover events for menus a page's scripts open,
-  and key presses with modifiers and more keys (`Shift+Tab`, `Control+Enter`, Home, End, Space,
-  Delete, single characters); `tarn fill`, `tarn hover` and `tarn key` do the same from a shell.
+- Agents get `fill_form` to fill several fields in one call, `hover`, which sends hover events for
+  menus a page's scripts open (menus shown only by CSS `:hover` stay closed), and key presses with
+  modifiers and more keys (`Shift+Tab`, `Control+Enter`, Home, End, Space, Delete, single
+  characters); `tarn fill`, `tarn hover` and `tarn key` do the same from a shell.
 
 ## [0.3.0] - 2026-12-08
 
