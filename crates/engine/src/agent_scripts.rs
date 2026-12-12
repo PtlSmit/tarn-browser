@@ -27,7 +27,22 @@ pub enum Act<'a> {
         submit: bool,
     },
     Select(&'a str),
-    Key(&'a str),
+    /// A key name or one character, with the modifiers held while it is pressed.
+    Key {
+        key: &'a str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    },
+    /// Move the pointer over the element, for menus and tooltips that open on hover.
+    Hover,
+    /// Fill several fields of the latest snapshot at once, then submit the form of the last text
+    /// field filled when `submit` is true; a checkbox or radio takes "true" or "false".
+    Fill {
+        fields: &'a [(u32, String)],
+        submit: bool,
+    },
     Scroll {
         down: bool,
     },
@@ -61,6 +76,8 @@ pub enum AgentScript<'a> {
         act: Act<'a>,
         confirmed: bool,
         submits: bool,
+        /// The user chose Allow All for the session: nothing asks.
+        trusted: bool,
     },
     /// Answers "1" once the document has loaded and, when given, shows `text`.
     Wait {
@@ -151,10 +168,10 @@ if (filledSensitive()) lines.push('Note: a password or payment field holds a val
 return lines.join('\n');";
 
 const ACT: &str = r"const asked = st.typed && st.typed.deref();
-const el = act.kind === 'point' ? document.documentElement : target === 0 ? (confirmed ? asked : (document.activeElement || document.body)) : (st.map.get(target) && st.map.get(target).deref());
-if (!el || !el.isConnected || (act.kind !== 'point' && target === 0 && confirmed && el !== document.activeElement)) return 'stale';
+const el = act.kind === 'point' || act.kind === 'fill' ? document.documentElement : target === 0 ? (confirmed ? asked : (document.activeElement || document.body)) : (st.map.get(target) && st.map.get(target).deref());
+if (!el || !el.isConnected || (act.kind !== 'point' && act.kind !== 'fill' && target === 0 && confirmed && el !== document.activeElement)) return 'stale';
 const secretFilled = filledSensitive();
-const guard = (submitting) => !confirmed && (secretFilled || (submits && submitting));
+const guard = (submitting) => !confirmed && !trusted && (secretFilled || (submits && submitting));
 const submitter = el => { const c = composedClosest(el, 'button,input[type=submit],input[type=image]'); if (!c || !(c.form || composedClosest(c, 'form'))) return false; const t = (c.getAttribute('type') || '').toLowerCase(); return c.localName !== 'button' || (t !== 'button' && t !== 'reset'); };
 const ask = () => { st.typed = new WeakRef(el); return 'confirm'; };
 const flash = el => { if (!el.style) return; const before = el.style.outline; el.style.outline = '3px solid #ff9500'; setTimeout(() => { el.style.outline = before; }, 700); };
@@ -172,7 +189,7 @@ const submit = el => { const form = el.form || el.closest('form'); if (!form) re
 const editable = el => el.isContentEditable || el.localName === 'textarea' || (el.localName === 'input' && !/^(checkbox|radio|submit|button|reset|image|file|range|color|hidden)$/.test(el.type));
 const focusables = () => [...document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[tabindex]:not([tabindex=\x22-1\x22]),[contenteditable=true]')].filter(e => !e.disabled && e.getBoundingClientRect().width > 0);
 let caught = false;
-const catcher = e => { if (submits && !confirmed) { e.preventDefault(); e.stopImmediatePropagation(); caught = true; } };
+const catcher = e => { if (submits && !confirmed && !trusted) { e.preventDefault(); e.stopImmediatePropagation(); caught = true; } };
 const run = () => { switch (act.kind) {
     case 'click': {
         if (guard(submitter(el))) return ask();
@@ -232,7 +249,7 @@ const run = () => { switch (act.kind) {
         el.focus();
         if (el.isContentEditable) { document.execCommand('selectAll'); document.execCommand('insertText', false, act.text); }
         else setValue(el, act.text, true);
-        if (act.submit && !confirmed && (submits || filledSensitive())) { st.typed = new WeakRef(el); return 'confirm:typed'; }
+        if (act.submit && !confirmed && !trusted && (submits || filledSensitive())) { st.typed = new WeakRef(el); return 'confirm:typed'; }
         if (act.submit && !submit(el)) { fire(el, 'keydown', { key: 'Enter', code: 'Enter' }); fire(el, 'keyup', { key: 'Enter', code: 'Enter' }); }
         return 'ok';
     }
@@ -254,19 +271,71 @@ const run = () => { switch (act.kind) {
         return 'ok';
     }
     case 'key': {
-        const key = act.key;
+        const key = act.key, plain = !act.ctrl && !act.alt && !act.meta;
+        const ch = key === 'Space' ? ' ' : [...key].length === 1 ? key : null;
+        const toggles = key === 'Space' && plain && !editable(el) && (/^(button|summary)$/.test(el.localName) || (el.localName === 'input' && /^(checkbox|radio|submit|button|reset|image)$/.test(el.type)));
         if (key === 'Enter' && guard(true)) return ask();
-        if (sensitive(el) && st.password.has(el) && key === 'Backspace') return 'refused:password';
-        const init = { key, code: key };
+        if (toggles && guard(submitter(el))) return ask();
+        if ((!plain || (ch && !editable(el))) && guard(false)) return ask();
+        if (sensitive(el) && st.password.has(el) && (key === 'Backspace' || key === 'Delete' || ch)) return 'refused:password';
+        const code = ch === ' ' ? 'Space' : ch ? (/^[a-z]$/i.test(ch) ? 'Key' + ch.toUpperCase() : /^\d$/.test(ch) ? 'Digit' + ch : '') : key;
+        const init = { key: ch || key, code, ctrlKey: act.ctrl, altKey: act.alt, shiftKey: act.shift, metaKey: act.meta };
         const go = fire(el, 'keydown', init);
-        if (go) {
+        if (go && plain) {
             if (key === 'Enter' && el.localName === 'input') submit(el);
             else if (key === 'Enter' && el.localName !== 'textarea' && !el.isContentEditable && el.click) el.click();
-            else if (key === 'Tab') { const all = focusables(); const next = all[(all.indexOf(el) + 1) % Math.max(all.length, 1)]; if (next) next.focus(); }
+            else if (key === 'Tab') { const all = focusables(), at = all.indexOf(el); const next = at < 0 ? all[act.shift ? all.length - 1 : 0] : all[(at + (act.shift ? all.length - 1 : 1)) % all.length]; if (next) next.focus(); }
             else if (key === 'Backspace' && editable(el) && !el.isContentEditable) setValue(el, el.value.slice(0, -1), ours(el));
-            else if (key === 'PageDown' || key === 'PageUp') scrollBy(0, (key === 'PageDown' ? 1 : -1) * innerHeight * 0.9);
+            else if (toggles) el.click();
+            else if (ch && el.isContentEditable) document.execCommand('insertText', false, ch);
+            else if (ch && editable(el) && !el.readOnly && !el.disabled) setValue(el, el.value + ch, ours(el));
+            else if (key === 'PageDown' || key === 'PageUp' || key === 'Space') scrollBy(0, (key === 'PageUp' || (key === 'Space' && act.shift) ? -1 : 1) * innerHeight * 0.9);
+            else if ((key === 'Home' || key === 'End') && !editable(el)) scrollTo(scrollX, key === 'Home' ? 0 : document.documentElement.scrollHeight);
         }
         fire(el, 'keyup', init);
+        return 'ok';
+    }
+    case 'hover': {
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        flash(el);
+        const at = Object.assign({ isPrimary: true, pointerId: 1, pointerType: 'mouse', button: -1, buttons: 0 }, center(el));
+        for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']) fire(el, type, Object.assign({ bubbles: !type.endsWith('enter') }, at));
+        return 'ok';
+    }
+    case 'fill': {
+        const toggle = f => f.localName === 'input' && /^(checkbox|radio)$/.test(f.type);
+        const items = act.fields.map(([id, value]) => ({ id, value, f: st.map.get(id) && st.map.get(id).deref() }));
+        for (const item of items) {
+            const { id, value, f } = item;
+            if (!f || !f.isConnected) return 'stale';
+            if (sensitive(f) && st.password.has(f)) return 'refused:password';
+            if (!(editable(f) || f.localName === 'select' || toggle(f)) || f.readOnly || f.disabled) return 'error:element ' + id + ' is not a field to fill';
+            if (f.localName !== 'select') continue;
+            const want = value.trim().toLowerCase();
+            item.option = [...f.options].find(o => o.value === value) || [...f.options].find(o => o.label.trim().toLowerCase() === want);
+            if (!item.option) return 'error:element ' + id + ' has no such option';
+        }
+        if ((act.submit || items.some(({ f }) => !editable(f))) && guard(false)) return ask();
+        let last = null;
+        for (const { value, f, option } of items) {
+            if (sensitive(f) && st.password.has(f)) return 'refused:password';
+            flash(f);
+            if (option) setValue(f, option.value, true);
+            else if (toggle(f)) {
+                const on = /^(true|on|yes|1|checked)$/i.test(value.trim());
+                if (f.checked !== on) f.click();
+            } else {
+                f.focus();
+                if (f.isContentEditable) { document.execCommand('selectAll'); document.execCommand('insertText', false, value); }
+                else setValue(f, value, true);
+                if (f.form || f.closest('form')) last = f;
+            }
+        }
+        if (!act.submit) return 'ok';
+        if (!last) return 'error:no text field filled here is in a form to submit';
+        last.focus();
+        if (!confirmed && !trusted && (submits || filledSensitive())) { st.typed = new WeakRef(last); return 'confirm:typed'; }
+        if (!submit(last)) { fire(last, 'keydown', { key: 'Enter', code: 'Enter' }); fire(last, 'keyup', { key: 'Enter', code: 'Enter' }); }
         return 'ok';
     }
     case 'upload': {
@@ -301,12 +370,19 @@ impl AgentScript<'_> {
     pub fn source(&self) -> String {
         match self {
             AgentScript::Snapshot { signed_in } => format!("const MAX = {MAX_ELEMENTS}, signedIn = {signed_in};\n{COMMON}\n{SNAPSHOT}"),
-            AgentScript::Act { target, act, confirmed, submits } => {
+            AgentScript::Act { target, act, confirmed, submits, trusted } => {
                 let act = match act {
                     Act::Click => "{ kind: 'click' }".to_string(),
                     Act::Type { text, submit } => format!("{{ kind: 'type', text: {}, submit: {submit} }}", js_string(text)),
                     Act::Select(value) => format!("{{ kind: 'select', value: {} }}", js_string(value)),
-                    Act::Key(key) => format!("{{ kind: 'key', key: {} }}", js_string(key)),
+                    Act::Key { key, ctrl, alt, shift, meta } => {
+                        format!("{{ kind: 'key', key: {}, ctrl: {ctrl}, alt: {alt}, shift: {shift}, meta: {meta} }}", js_string(key))
+                    }
+                    Act::Hover => "{ kind: 'hover' }".to_string(),
+                    Act::Fill { fields, submit } => {
+                        let fields: Vec<String> = fields.iter().map(|(id, value)| format!("[{id}, {}]", js_string(value))).collect();
+                        format!("{{ kind: 'fill', fields: [{}], submit: {submit} }}", fields.join(", "))
+                    }
                     Act::Scroll { down } => format!("{{ kind: 'scroll', down: {down} }}"),
                     Act::Submit => "{ kind: 'submit' }".to_string(),
                     Act::Point { x, y, to, width, doc } => {
@@ -317,7 +393,7 @@ impl AgentScript<'_> {
                         format!("{{ kind: 'upload', name: {}, mime: {}, data: {} }}", js_string(name), js_string(mime), js_string(data))
                     }
                 };
-                format!("const target = {target}, confirmed = {confirmed}, submits = {submits}, act = {act};\n{COMMON}\n{ACT}")
+                format!("const target = {target}, confirmed = {confirmed}, submits = {submits}, trusted = {trusted}, act = {act};\n{COMMON}\n{ACT}")
             }
             AgentScript::Sensitive { signed_in } => format!(
                 "const signedIn = {signed_in};\n{COMMON}\nreturn (filledSensitive(signedIn && userField) || (signedIn && foreignFrame()) ? '1:' : '0:') + st.doc + '|' + VIEW();"
@@ -345,29 +421,63 @@ mod tests {
     #[test]
     fn agent_text_stays_a_string_literal() {
         let hostile = "'; alert(1); //\"\n</script>\u{2028}";
-        let typed = AgentScript::Act { target: 3, act: Act::Type { text: hostile, submit: false }, confirmed: false, submits: false }.source();
-        assert!(typed.starts_with("const target = 3, confirmed = false, submits = false, act = { kind: 'type', text: \""));
+        let typed = AgentScript::Act { target: 3, act: Act::Type { text: hostile, submit: false }, confirmed: false, submits: false, trusted: false }.source();
+        assert!(typed.starts_with("const target = 3, confirmed = false, submits = false, trusted = false, act = { kind: 'type', text: \""));
         assert!(!typed.contains("'; alert(1)"));
         let wait = AgentScript::Wait { text: Some(hostile) }.source();
         assert!(!wait.contains("'; alert(1)"));
         assert!(AgentScript::Wait { text: None }.source().starts_with("const want = null;"));
-        let upload =
-            AgentScript::Act { target: 2, act: Act::Upload { name: hostile, mime: "text/plain", data: "QQ==" }, confirmed: true, submits: false }.source();
-        assert!(upload.starts_with("const target = 2, confirmed = true, submits = false, act = { kind: 'upload', name: \""));
+        let upload = AgentScript::Act {
+            target: 2,
+            act: Act::Upload { name: hostile, mime: "text/plain", data: "QQ==" },
+            confirmed: true,
+            submits: false,
+            trusted: false,
+        }
+        .source();
+        assert!(upload.starts_with("const target = 2, confirmed = true, submits = false, trusted = false, act = { kind: 'upload', name: \""));
         assert!(!upload.contains("'; alert(1)"));
     }
 
     #[test]
     fn a_point_is_sent_as_numbers() {
-        let drag =
-            AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 20, to: Some((30, 40)), width: 0, doc: "d" }, confirmed: false, submits: true }.source();
-        assert!(
-            drag.starts_with("const target = 0, confirmed = false, submits = true, act = { kind: 'point', x: 10, y: 20, to: [30, 40], width: 1, doc: \"d\" };")
-        );
-        let click = AgentScript::Act { target: 0, act: Act::Point { x: 1, y: 2, to: None, width: 1280, doc: "d" }, confirmed: false, submits: false }.source();
+        let drag = AgentScript::Act {
+            target: 0,
+            act: Act::Point { x: 10, y: 20, to: Some((30, 40)), width: 0, doc: "d" },
+            confirmed: false,
+            submits: true,
+            trusted: false,
+        }
+        .source();
+        assert!(drag.starts_with(
+            "const target = 0, confirmed = false, submits = true, trusted = false, act = { kind: 'point', x: 10, y: 20, to: [30, 40], width: 1, doc: \"d\" };"
+        ));
+        let click =
+            AgentScript::Act { target: 0, act: Act::Point { x: 1, y: 2, to: None, width: 1280, doc: "d" }, confirmed: false, submits: false, trusted: false }
+                .source();
         assert!(click.contains("act = { kind: 'point', x: 1, y: 2, to: null, width: 1280, doc: \"d\" };"));
         assert!(click.contains("if (act.doc !== st.doc + '|' + VIEW()) return 'error:"), "a point holds only in the view of its screenshot");
         assert!(AgentScript::Sensitive { signed_in: false }.source().ends_with(" + st.doc + '|' + VIEW();"));
+    }
+
+    #[test]
+    fn keys_fields_and_trust_are_sent_as_literals() {
+        let key = AgentScript::Act {
+            target: 0,
+            act: Act::Key { key: "k", ctrl: true, alt: false, shift: true, meta: false },
+            confirmed: false,
+            submits: false,
+            trusted: false,
+        }
+        .source();
+        assert!(key.contains("act = { kind: 'key', key: \"k\", ctrl: true, alt: false, shift: true, meta: false };"));
+        let fields = [(4, "a\"); alert(1); //".to_string()), (7, "true".to_string())];
+        let fill = AgentScript::Act { target: 0, act: Act::Fill { fields: &fields, submit: true }, confirmed: false, submits: true, trusted: true }.source();
+        assert!(fill.starts_with("const target = 0, confirmed = false, submits = true, trusted = true, act = { kind: 'fill', fields: [[4, \""));
+        assert!(fill.contains(", [7, \"true\"]], submit: true };"));
+        assert!(fill.contains(r#"fields: [[4, "a\"); alert(1); //"], "#), "field text stays a string literal");
+        assert!(fill.contains("const guard = (submitting) => !confirmed && !trusted && "), "Allow All lifts the confirmations");
+        assert!(fill.contains("if (sensitive(f) && st.password.has(f)) return 'refused:password';"), "Allow All still never types passwords");
     }
 
     #[test]

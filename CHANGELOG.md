@@ -11,6 +11,13 @@ All notable changes to Tarn are documented in this file. The format is based on
 - macOS, Windows: Hide Toolbar, in the View menu, the command palette and Settings › Appearance,
   hides the bar above the page in the classic layout while the sidebar is shown. It comes back
   while the pointer is at the window's top edge or the address field is open (#246).
+- Agent control: Allow All in the agent's bar, after a second confirmation, lets the agent use every
+  site, submit forms, act where password or payment fields hold values and upload files without
+  asking, until the session ends or you press Ask Again. Private and Lockdown pages stay out of
+  reach and it still never types passwords.
+- Agents get `fill_form` to fill several fields in one call, `hover` for menus that open on hover,
+  and key presses with modifiers and more keys (`Shift+Tab`, `Control+Enter`, Home, End, Space,
+  Delete, single characters); `tarn fill`, `tarn hover` and `tarn key` do the same from a shell.
 
 ## [0.3.0] - 2026-12-08
 

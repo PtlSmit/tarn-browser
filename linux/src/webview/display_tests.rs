@@ -273,7 +273,7 @@ fn a_signed_in_snapshot_shows_only_values_the_agent_set_in_a_view() {
     let run = |seq: u32, script: AgentScript| {
         ask(&state, "agent", json!({ "seq": seq, "body": script.source() }), "agentAnswer")["text"].as_str().unwrap_or_default().to_owned()
     };
-    let act = |target, act| AgentScript::Act { target, act, confirmed: false, submits: true };
+    let act = |target, act| AgentScript::Act { target, act, confirmed: false, submits: true, trusted: false };
     let first = run(1, AgentScript::Snapshot { signed_in: true });
     assert!(first.contains("[3] textbox") && !first.contains("me@x"), "the filled field is hidden from the start: {first}");
     assert_eq!(run(2, act(1, Act::Type { text: "agent", submit: false })), "ok");
@@ -283,6 +283,47 @@ fn a_signed_in_snapshot_shows_only_values_the_agent_set_in_a_view() {
     assert!(!snapshot.contains("ME@X") && !snapshot.contains("me@x"), "a value a page handler restored stays hidden: {snapshot}");
     assert!(snapshot.contains("value=(hidden) options="), "a select the page set back stays hidden: {snapshot}");
     assert!(snapshot.contains("value=\"mine\""), "the agent's own value shows: {snapshot}");
+}
+
+#[test]
+#[ignore = "needs a display and WebKitGTK; run scripts/test-display.sh"]
+fn fill_hover_and_keys_act_and_allow_all_lifts_only_the_questions() {
+    on_display_thread(fill_hover_and_keys_act_and_allow_all_lifts_only_the_questions_in_a_view);
+}
+
+fn fill_hover_and_keys_act_and_allow_all_lifts_only_the_questions_in_a_view() {
+    use engine::agent_scripts::{Act, AgentScript};
+    let state = view(ShieldLevel::Standard, "burner:0123456789abcdef0123456789abcdef");
+    let web = open(&state);
+    let html = "<html><body><form id=\"f\"><input id=\"n\"><select id=\"s\"><option value=\"one\">One</option><option value=\"two\">Two</option></select>\
+        <input type=\"checkbox\" id=\"c\"><input type=\"password\" id=\"p\" value=\"secret\"></form><button id=\"b\">Menu</button><p id=\"out\"></p>\
+        <script>const out = document.getElementById('out'); document.getElementById('b').addEventListener('mouseenter', () => { out.textContent += 'hover;'; });\
+        document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); out.textContent += 'submitted;'; });\
+        addEventListener('keydown', e => { if (e.ctrlKey && e.key === 'k') out.textContent += 'ctrl-k;'; });</script></body></html>";
+    state.events.borrow_mut().clear();
+    web.load_html(html, Some("http://page.test/"));
+    assert!(spin_until(|| event(&state, "finished").is_some(), 30), "the page loaded");
+    let run = |seq: u32, body: String| ask(&state, "agent", json!({ "seq": seq, "body": body }), "agentAnswer")["text"].as_str().unwrap_or_default().to_owned();
+    let act = |act, trusted| AgentScript::Act { target: 0, act, confirmed: false, submits: false, trusted }.source();
+    let snapshot = run(1, AgentScript::Snapshot { signed_in: false }.source());
+    assert!(snapshot.contains("[1] textbox") && snapshot.contains("[3] checkbox") && snapshot.contains("[5] button \"Menu\""), "{snapshot}");
+    let fields = [(1, "Ada".to_string()), (2, "Two".to_string()), (3, "true".to_string())];
+    let password = [(4, "x".to_string())];
+    let submit = [(1, "Ada".to_string())];
+    assert_eq!(run(2, act(Act::Fill { fields: &fields, submit: false }, false)), "confirm", "a filled password field makes a select or checkbox ask");
+    assert_eq!(run(3, act(Act::Fill { fields: &fields, submit: false }, true)), "ok", "Allow All does not ask");
+    let values = "const v = id => document.getElementById(id); return [v('n').value, v('s').value, v('c').checked, v('out').textContent].join();";
+    assert_eq!(run(4, values.into()), "Ada,two,true,");
+    assert_eq!(run(5, act(Act::Fill { fields: &password, submit: false }, true)), "refused:password", "Allow All never types passwords");
+    let key = |key, ctrl| Act::Key { key, ctrl, alt: false, shift: false, meta: false };
+    assert_eq!(run(6, act(key("z", false), false)), "ok");
+    assert_eq!(run(7, act(key("k", true), false)), "confirm", "a shortcut asks while the password field holds a value");
+    assert_eq!(run(70, act(key("k", true), true)), "ok");
+    assert_eq!(run(8, AgentScript::Act { target: 5, act: Act::Hover, confirmed: false, submits: false, trusted: false }.source()), "ok");
+    assert_eq!(run(9, values.into()), "Adaz,two,true,ctrl-k;hover;");
+    assert_eq!(run(10, act(Act::Fill { fields: &submit, submit: true }, false)), "confirm", "submitting asks while the password field holds a value");
+    assert_eq!(run(11, act(Act::Fill { fields: &submit, submit: true }, true)), "ok");
+    assert_eq!(run(12, values.into()), "Ada,two,true,ctrl-k;hover;submitted;");
 }
 
 #[test]
@@ -326,8 +367,10 @@ fn an_allowed_upload_reaches_the_pages_file_field_and_nothing_else_in_a_view() {
     let run = |seq: u32, body: String| ask(&state, "agent", json!({ "seq": seq, "body": body }), "agentAnswer")["text"].as_str().unwrap_or_default().to_owned();
     let snapshot = run(1, AgentScript::Snapshot { signed_in: false }.source());
     assert!(snapshot.contains("[2]"), "{snapshot}");
-    let upload =
-        |target| AgentScript::Act { target, act: Act::Upload { name: "cv.txt", mime: "text/plain", data: "aGk=" }, confirmed: true, submits: false }.source();
+    let upload = |target| {
+        AgentScript::Act { target, act: Act::Upload { name: "cv.txt", mime: "text/plain", data: "aGk=" }, confirmed: true, submits: false, trusted: false }
+            .source()
+    };
     assert_eq!(run(2, upload(2)), "error:not a file field");
     assert_eq!(run(3, upload(1)), "ok");
     let out = std::cell::RefCell::new(String::new());
@@ -382,8 +425,9 @@ fn a_point_acts_only_in_its_screenshots_view_and_asks_like_a_click_in_a_view() {
     let shot = run(1, AgentScript::Sensitive { signed_in: false }.source());
     let doc = shot.strip_prefix("0:").expect("no secret field").to_owned();
     let width = run(2, "return String(innerWidth);".into()).parse::<u32>().unwrap();
-    let point =
-        |y: u32, confirmed: bool| AgentScript::Act { target: 0, act: Act::Point { x: 10, y, to: None, width, doc: &doc }, confirmed, submits: true }.source();
+    let point = |y: u32, confirmed: bool| {
+        AgentScript::Act { target: 0, act: Act::Point { x: 10, y, to: None, width, doc: &doc }, confirmed, submits: true, trusted: false }.source()
+    };
     assert_eq!(run(3, point(150, false)), "ok");
     assert_eq!(run(4, "return document.getElementById('d').textContent;".into()), "hit", "the element at the point heard the click");
     assert_eq!(run(5, point(250, false)), "error:the point is inside a frame Tarn cannot reach");
@@ -408,14 +452,18 @@ fn a_point_acts_only_in_its_screenshots_view_and_asks_like_a_click_in_a_view() {
         "a scroll since the screenshot refuses the point, also back"
     );
     let again = run(17, AgentScript::Sensitive { signed_in: false }.source()).strip_prefix("0:").expect("no secret field").to_owned();
-    let point_again =
-        || AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 150, to: None, width, doc: &again }, confirmed: false, submits: true }.source();
+    let point_again = || {
+        AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 150, to: None, width, doc: &again }, confirmed: false, submits: true, trusted: false }
+            .source()
+    };
     assert_eq!(run(18, point_again()), "ok");
     assert_eq!(run(19, format!("document.querySelector('sh-box').shadowRoot.firstChild.scrollTop = 60; {frames} return 'x';")), "x");
     assert!(run(20, point_again()).starts_with("error:the page changed, scrolled or resized"), "a box scrolled inside a shadow root refuses the point too");
     let third = run(21, AgentScript::Sensitive { signed_in: false }.source()).strip_prefix("0:").expect("no secret field").to_owned();
-    let point_third =
-        || AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 150, to: None, width, doc: &third }, confirmed: false, submits: true }.source();
+    let point_third = || {
+        AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 150, to: None, width, doc: &third }, confirmed: false, submits: true, trusted: false }
+            .source()
+    };
     assert_eq!(run(22, point_third()), "ok");
     assert_eq!(run(23, "document.body.append(document.createElement('div')); document.body.lastChild.attachShadow({ mode: 'open' }); return 'x';".into()), "x");
     assert!(
@@ -423,8 +471,10 @@ fn a_point_acts_only_in_its_screenshots_view_and_asks_like_a_click_in_a_view() {
         "a shadow root added since the screenshot refuses the point, as its scrolls are not watched yet"
     );
     let fourth = run(25, AgentScript::Sensitive { signed_in: false }.source()).strip_prefix("0:").expect("no secret field").to_owned();
-    let point_fourth =
-        || AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 150, to: None, width, doc: &fourth }, confirmed: false, submits: true }.source();
+    let point_fourth = || {
+        AgentScript::Act { target: 0, act: Act::Point { x: 10, y: 150, to: None, width, doc: &fourth }, confirmed: false, submits: true, trusted: false }
+            .source()
+    };
     assert_eq!(run(26, point_fourth()), "ok");
     let swap = "document.body.lastChild.remove(); document.body.append(document.createElement('div')); document.body.lastChild.attachShadow({ mode: 'open' }); return 'x';";
     assert_eq!(run(27, swap.into()), "x");
@@ -468,7 +518,7 @@ fn a_drag_moves_like_a_mouse_through_what_follows_it_in_a_view() {
     let drag = |seq: u32, from: (u32, u32), to: (u32, u32)| {
         let doc = run(seq, AgentScript::Sensitive { signed_in: false }.source()).strip_prefix("0:").expect("no secret field").to_owned();
         let act = Act::Point { x: from.0, y: from.1, to: Some(to), width, doc: &doc };
-        run(seq + 1, AgentScript::Act { target: 0, act, confirmed: false, submits: true }.source())
+        run(seq + 1, AgentScript::Act { target: 0, act, confirmed: false, submits: true, trusted: false }.source())
     };
     assert_eq!(drag(2, (10, 20), (200, 20)), "ok");
     assert_eq!(run(4, "return t.style.left + ' ' + t.dataset.up;".into()), "190px 200", "a thumb that follows the pointer stays under it to the release");

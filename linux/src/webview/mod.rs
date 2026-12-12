@@ -802,8 +802,7 @@ fn store_install_intercepted(state: &Rc<State>, url: &Url, store: engine::nav_po
 /// known main-frame one is reported (`agentHeld`), since allowing it loads the address in the tab;
 /// WebKitGTK cannot tell a frame's navigation from a script's top-level one.
 fn agent_held(state: &State, url: &Url, page_started: bool, main_frame: bool) -> bool {
-    let refused =
-        page_started && state.agent_sites.borrow().as_ref().is_some_and(|sites| browser_core::agent::site_of(url).is_some_and(|site| !sites.contains(&site)));
+    let refused = page_started && state.agent_sites.borrow().as_ref().is_some_and(|sites| !browser_core::agent::gate_lets(sites, url));
     if refused && main_frame {
         state.emit("agentHeld", json!({ "url": url.as_str() }));
     }

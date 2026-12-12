@@ -10,7 +10,7 @@ mod view;
 
 use std::path::Path;
 
-use super::Key;
+use super::Press;
 
 pub const HELP: &str = "tarn: browse for the user in Tarn from a shell. Tarn asks the user before each agent and each site.
 Usage: tarn [--as NAME] [-t TAB] [-q] [--json] <command>
@@ -32,21 +32,25 @@ Act (each prints what then changed; -q prints only Done)
   click-at <x> <y>            clicks a point of the latest shot (pixels), for what snap does not number
   drag <x> <y> <to-x> <to-y>  presses at one point of the latest shot (the middle of what moves) and releases at another
   type <el> <text> [--submit]
+  fill <el> <value> [<el> <value> ...] [--submit]   several fields at once; checkboxes take true or false
   select <el> <option>
-  key <Enter|Tab|Escape|Backspace|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown>
+  hover <el>                  for menus and tooltips that open on hover
+  key <key>                   Enter, Tab, Escape, Backspace, Delete, Space, Home, End, PageUp, PageDown,
+                              ArrowUp/Down/Left/Right or one character, after Control+, Alt+, Shift+ or Meta+
   scroll [up|down] [el]
   wait [--text TEXT] [--ms N]
   upload <el> <file>          Tarn asks the user first
   ask <message>               shows the user a message and waits up to 10 minutes for Done
   do '<cmd>; <cmd>'           runs commands in order, stopping at the first error; '-' reads them from stdin
   stop                        ends the session
-Tarn never types passwords or reads saved ones: use login or ask so the user signs in. Signed-in
+Tarn never types passwords or reads saved ones: use login or ask so the user signs in. The user may
+choose Allow All in Tarn's bar so that, until the session ends, no site or action is asked. Signed-in
 sessions exist only when the user picks Use My Logins on approving.
 Exit status: 0 done, 1 refused or failed, 2 usage, 3 Tarn not running or agent control off.";
 
-const COMMANDS: [&str; 28] = [
+const COMMANDS: [&str; 30] = [
     "open", "go", "back", "forward", "reload", "search", "login", "tabs", "use", "close", "snap", "read", "find", "links", "shot", "click", "click-at", "drag",
-    "type", "select", "key", "scroll", "wait", "upload", "ask", "do", "stop", "help",
+    "type", "fill", "select", "hover", "key", "scroll", "wait", "upload", "ask", "do", "stop", "help",
 ];
 
 /// What a command acts on: an element number, or the name and optional role of one.
@@ -77,8 +81,10 @@ pub enum Command {
     ClickAt(u32, u32),
     Drag { from: (u32, u32), to: (u32, u32) },
     Type { target: Target, text: String, submit: bool },
+    Fill { fields: Vec<(Target, String)>, submit: bool },
     Select { target: Target, value: String },
-    Key(Key),
+    Hover(Target),
+    Key(Press),
     Scroll { down: bool, target: Option<Target> },
     Wait { text: Option<String>, ms: Option<u32> },
     Upload { target: Target, path: String },
@@ -149,7 +155,7 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
         "snap" => &["--full"],
         "read" => &["--match", "--page"],
         "links" => &["--match"],
-        "type" => &["--submit"],
+        "type" | "fill" => &["--submit"],
         "wait" => &["--text", "--ms"],
         _ => &[],
     };
@@ -187,8 +193,13 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
             Ok(Command::Drag { from: (at(0, "x")?, at(1, "y")?), to: (at(2, "to-x")?, at(3, "to-y")?) })
         })?,
         "type" => count(2).map(|()| Command::Type { target: target(args[0]), text: args[1].to_owned(), submit: has("--submit") })?,
+        "fill" if !args.is_empty() && args.len().is_multiple_of(2) => {
+            Command::Fill { fields: args.chunks(2).map(|pair| (target(pair[0]), pair[1].to_owned())).collect(), submit: has("--submit") }
+        }
+        "fill" => return Err("fill takes pairs of <el> <value>".into()),
         "select" => count(2).map(|()| Command::Select { target: target(args[0]), value: args[1].to_owned() })?,
-        "key" => count(1).and_then(|()| Key::parse(args[0]).ok_or(format!("unknown key {}", args[0]))).map(Command::Key)?,
+        "hover" => count(1).map(|()| Command::Hover(target(args[0])))?,
+        "key" => count(1).and_then(|()| Press::parse(args[0]).ok_or(format!("unknown key {}", args[0]))).map(Command::Key)?,
         "scroll" => {
             let (down, rest) = match args.first() {
                 Some(&"up") => (false, &args[1..]),
@@ -284,12 +295,39 @@ mod tests {
         assert_eq!(cmd("scroll up 5"), Ok(Command::Scroll { down: false, target: Some(Target::Number(5)) }));
         assert_eq!(cmd("scroll"), Ok(Command::Scroll { down: true, target: None }));
         assert_eq!(cmd("wait --text Done --ms 3000"), Ok(Command::Wait { text: Some("Done".into()), ms: Some(3000) }));
-        assert_eq!(cmd("key Enter"), Ok(Command::Key(Key::Enter)));
+        assert_eq!(cmd("key Enter"), Ok(Command::Key(Press { key: "Enter".into(), ..Press::default() })));
+        assert_eq!(cmd("key Shift+Tab"), Ok(Command::Key(Press { key: "Tab".into(), shift: true, ..Press::default() })));
+        assert_eq!(cmd("hover 'Menu'"), Ok(Command::Hover(Target::Name { role: None, name: "Menu".into() })));
+        assert_eq!(
+            cmd("fill 3 Ada 'textbox:Last name' Lovelace 9 true --submit"),
+            Ok(Command::Fill {
+                fields: vec![
+                    (Target::Number(3), "Ada".into()),
+                    (Target::Name { role: Some("textbox".into()), name: "Last name".into() }, "Lovelace".into()),
+                    (Target::Number(9), "true".into())
+                ],
+                submit: true
+            })
+        );
         assert_eq!(cmd("shot"), Ok(Command::Shot("tarn-shot.png".into())));
         assert_eq!(cmd("close"), Ok(Command::Close(None)));
-        for bad in
-            ["click", "click 1 2", "click-at 1", "click-at -1 2", "drag 1 2 3", "snap --submit", "key Meta", "use x", "type 1", "search", "frob", "read --page"]
-        {
+        for bad in [
+            "click",
+            "click 1 2",
+            "click-at 1",
+            "click-at -1 2",
+            "drag 1 2 3",
+            "snap --submit",
+            "key Meta",
+            "use x",
+            "type 1",
+            "search",
+            "frob",
+            "read --page",
+            "fill",
+            "fill 3",
+            "hover",
+        ] {
             assert!(cmd(bad).is_err(), "{bad}");
         }
     }

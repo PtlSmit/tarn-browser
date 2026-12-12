@@ -221,7 +221,7 @@ Per-site JavaScript and the calendar are built. Live Folders from GitHub or Line
 - No accounts, no telemetry; every connection the browser makes listed in `PRIVACY.md`.
 - Sync through a folder the user picks, encrypted with their passphrase, no vendor server (`crates/browser-core/src/sync.rs:29`).
 - AI with the user's own provider, including fully local Ollama and Apple's on-device model; off by default (`crates/ai/src/`, `crates/engine/src/foundation_models.swift`).
-- Local agent control over MCP in a throwaway window with per-site approval (`crates/browser-core/src/agent/mcp.rs:52`).
+- Local agent control over MCP in a throwaway window with per-site approval, or Allow All for one session (`crates/browser-core/src/agent/mcp.rs:52`).
 - Clean Up: local sorting of loose tabs into groups with Undo, optional AI grouping (`crates/browser-core/src/cleanup.rs:110`, `crates/ai/src/grouping.rs:27`).
 - Bookmarks (Arc has none [S36]), Reading List, snippets, per-site dark mode, translation on macOS, iOS and Android (`crates/app/src/translate.rs`, `mobile/app/src/translate.rs`), Read Aloud on every client, calculator and units in the command field (`crates/browser-core/src/palette.rs:33`), tab tear-off, Ctrl-Tab switcher, QR codes.
 - Space sharing as a file that needs no server (`crates/browser-core/src/space_share.rs:68`).

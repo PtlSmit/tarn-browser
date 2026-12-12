@@ -135,10 +135,7 @@ pub(crate) fn answer(choice: Choice, prompt: u64, cx: &mut App) {
 
 /// A page-started navigation in the agent's window to a site without a grant (`Event::AgentHeld`).
 pub(crate) fn held_navigation(key: TabKey, url: Url, cx: &mut App) {
-    cx.defer(move |cx| {
-        let effects = cx.global_mut::<Agent>().ctl.held_navigation(key, url, now());
-        apply(effects, cx);
-    });
+    cx.defer(move |cx| with_ctx(cx, |ctl, ctx| ctl.held_navigation(key, url, ctx)));
 }
 
 /// The agent's actions in this session, newest first.
@@ -258,7 +255,14 @@ fn with_ctx(cx: &mut App, f: impl FnOnce(&mut Controller<TabKey, Reply>, &Ctx<Ta
             .ok()
         })
         .unwrap_or_default();
-    let ctx = Ctx { enabled, localhost, now: now(), tabs: &tabs, profile_on, profile: profile.map(|p| p.1), tabs_on, yours: &yours };
+    let mut windows: Vec<WindowHandle<Browser>> = cx.global::<Agent>().window.into_iter().collect();
+    if mode == Some(Mode::Tabs) {
+        windows.extend(user_windows(cx));
+    }
+    let profiles: Option<Vec<(bool, Id)>> = windows.iter().map(|w| w.read(cx).ok().and_then(|b| b.model.profile())).collect();
+    let lockdown =
+        |u: &Url| profiles.as_ref().is_none_or(|ps| ps.iter().any(|&(private, id)| core.level(private, id, Some(u)) == Some(shield::ShieldLevel::Lockdown)));
+    let ctx = Ctx { enabled, localhost, now: now(), tabs: &tabs, profile_on, profile: profile.map(|p| p.1), tabs_on, yours: &yours, lockdown: &lockdown };
     let effects = f(&mut cx.global_mut::<Agent>().ctl, &ctx);
     apply(effects, cx);
 }
@@ -330,7 +334,7 @@ fn apply(effects: Vec<Effect<TabKey, Reply>>, cx: &mut App) {
 fn new_gate(cx: &mut App) -> engine::agent_scripts::Gate {
     let sites: Rc<RefCell<Option<HashSet<String>>>> = Rc::new(RefCell::new(Some(HashSet::new())));
     cx.global_mut::<Agent>().sites = sites.clone();
-    Rc::new(move |url: &Url| sites.borrow().as_ref().is_none_or(|allowed| agent::site_of(url).is_none_or(|site| allowed.contains(&site))))
+    Rc::new(move |url: &Url| sites.borrow().as_ref().is_none_or(|allowed| agent::gate_lets(allowed, url)))
 }
 
 fn open_window(profile: Option<Id>, cx: &mut App) {
@@ -494,7 +498,7 @@ pub(crate) fn banner(b: &Browser, window: &Window, cx: &mut Context<Browser>, pu
     let text = ui::text::bounded_title(&banner.text);
     let prompt = banner.prompt;
     let buttons = banner.buttons.into_iter().map(|(label, choice, primary)| {
-        let waits = banner.asking && !matches!(choice, Choice::Stop | Choice::Deny | Choice::Pause);
+        let waits = banner.asking && choice.waits();
         secure_button(label, label, primary).on_click(cx.listener(move |b, _, _, cx| {
             if !waits || b.layout_stable() {
                 answer(choice, prompt, cx);
