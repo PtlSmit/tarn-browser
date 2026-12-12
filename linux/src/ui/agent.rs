@@ -224,7 +224,25 @@ fn with_ctx(f: impl FnOnce(&mut Controller<TabKey, Reply>, &Ctx<TabKey>) -> Vec<
     }
     let yours = if tabs_on && matches!(mode, None | Some(Mode::Tabs)) { user_tabs() } else { Vec::new() };
     let tabs = with(|a| a.window).and_then(|ui| read(ui, pages)).unwrap_or_default();
-    let ctx = Ctx { enabled, localhost, now: browser_core::now(), tabs: &tabs, profile_on, profile: profile.map(|p| p.1), tabs_on, yours: &yours };
+    let mut windows: Vec<Ui> = with(|a| a.window).into_iter().collect();
+    if mode == Some(Mode::Tabs) {
+        windows.extend(user_windows());
+    }
+    let profiles: Option<Vec<(bool, Id)>> = windows.into_iter().map(|ui| read(ui, |b| b.model.profile()).flatten()).collect();
+    let core = super::core();
+    let lockdown =
+        |u: &Url| profiles.as_ref().is_none_or(|ps| ps.iter().any(|&(private, id)| core.level(private, id, Some(u)) == Some(shield::ShieldLevel::Lockdown)));
+    let ctx = Ctx {
+        enabled,
+        localhost,
+        now: browser_core::now(),
+        tabs: &tabs,
+        profile_on,
+        profile: profile.map(|p| p.1),
+        tabs_on,
+        yours: &yours,
+        lockdown: &lockdown,
+    };
     let effects = with(|a| f(&mut a.ctl, &ctx));
     apply(effects);
 }
@@ -527,8 +545,7 @@ pub(super) fn held_navigation(ui: Ui, key: TabKey, data: &JsonValue) {
         return;
     }
     let Some(url) = data["url"].as_str().and_then(|u| Url::parse(u).ok()) else { return };
-    let effects = with(|a| a.ctl.held_navigation(key, url, browser_core::now()));
-    apply(effects);
+    with_ctx(|ctl, ctx| ctl.held_navigation(key, url, ctx));
 }
 
 fn tick_while_active() {
@@ -568,13 +585,18 @@ pub(super) fn bar(ui: Ui) -> AnyElement {
             .buttons
             .into_iter()
             .map(|(label, choice, primary)| {
-                let waits = asking && !matches!(choice, Choice::Stop | Choice::Deny | Choice::Pause);
+                let waits = asking && choice.waits();
                 secure_button(label, move || press(ui, choice, prompt, waits), primary).into_element()
             })
             .collect();
         let surface = secure_surface(Theme::radius_panel()).flex_row().items_center().gap_2().min_h(px(42.)).pl(px(14.)).pr_2().py_1().mb_2();
         let text = browser_core::text::bounded_title(&banner.text);
-        Some(surface.shadow(Theme::elevation(4., 12.)).child(body(text).text_color(Secure::text()).flex_1().truncate()).children(buttons))
+        Some(
+            surface
+                .shadow(Theme::elevation(4., 12.))
+                .child(body(text).text_color(Secure::text()).flex_1().number_of_lines(3).text_overflow(nsh_core::EllipsizeMode::Tail))
+                .children(buttons),
+        )
     })
     .into_element()
 }

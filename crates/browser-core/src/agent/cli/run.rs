@@ -232,7 +232,20 @@ impl Cli {
             Command::ClickAt(x, y) => self.act("click_at", json!({ "x": x, "y": y })),
             Command::Drag { from, to } => self.act("drag", json!({ "x": from.0, "y": from.1, "to_x": to.0, "to_y": to.1 })),
             Command::Type { target, text, submit } => self.on(target, "type", json!({ "text": text, "submit": submit })),
+            Command::Fill { fields, submit } => {
+                let snapshot = if fields.iter().all(|(t, _)| matches!(t, Target::Number(_))) { String::new() } else { self.peek()? };
+                let mut list = Vec::new();
+                for (target, value) in fields {
+                    let element = match target {
+                        Target::Number(n) => *n,
+                        named => view::resolve(named, &snapshot).map_err(|e| Failure(FAILED, e))?,
+                    };
+                    list.push(json!({ "element": element, "value": value }));
+                }
+                self.act("fill_form", json!({ "fields": list, "submit": submit }))
+            }
             Command::Select { target, value } => self.on(target, "select", json!({ "value": value })),
+            Command::Hover(target) => self.on(target, "hover", json!({})),
             Command::Key(key) => self.act("press_key", json!({ "key": key.name() })),
             Command::Scroll { down, target } => {
                 let direction = if *down { "down" } else { "up" };
@@ -515,6 +528,7 @@ mod tests {
             ctl: Controller<u8, Sender<mcp::Outcome>>,
             tabs: Vec<Page<u8>>,
             asked: Vec<String>,
+            scripts: Vec<String>,
         }
 
         /// Runs `effects` the way a shell would, answering every question with Allow Acting or Allow
@@ -524,7 +538,17 @@ mod tests {
             while let Some(effect) = queue.pop_front() {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
                 let tabs = fake.tabs.clone();
-                let ctx = Ctx { enabled: true, localhost: true, now, tabs: &tabs, profile_on: false, profile: None, tabs_on: false, yours: &[] };
+                let ctx = Ctx {
+                    enabled: true,
+                    localhost: true,
+                    now,
+                    tabs: &tabs,
+                    profile_on: false,
+                    profile: None,
+                    tabs_on: false,
+                    yours: &[],
+                    lockdown: &|_| false,
+                };
                 let more = match effect {
                     Effect::Show(true) => {
                         let banner = fake.ctl.banner().unwrap();
@@ -547,7 +571,10 @@ mod tests {
                                 "Document: d1\nAddress: http://shop.test/\nTitle: T\nScrolled: 0 of 0\nElements:\n[1] button \"Sign in\"\n[2] link \"Rust\" -> https://www.rust-lang.org/".into(),
                             ),
                             Op::Script(src) if src.contains("document.readyState === 'complete'") => Raw::Script("1".into()),
-                            Op::Script(_) => Raw::Script("ok".into()),
+                            Op::Script(src) => {
+                                fake.scripts.push(src);
+                                Raw::Script("ok".into())
+                            }
                             _ => Raw::Done,
                         };
                         fake.ctl.raw(run, raw, &ctx)
@@ -559,7 +586,7 @@ mod tests {
         }
 
         fn fake_tarn(dir: &Path) -> (engine::agent_socket::Server, Arc<Mutex<Fake>>) {
-            let fake = Arc::new(Mutex::new(Fake { ctl: Controller::default(), tabs: Vec::new(), asked: Vec::new() }));
+            let fake = Arc::new(Mutex::new(Fake { ctl: Controller::default(), tabs: Vec::new(), asked: Vec::new(), scripts: Vec::new() }));
             let shared = fake.clone();
             let server = engine::agent_socket::Server::start(dir, agent::FULL, move |conn, stream| {
                 let reader = BufReader::new(stream.try_clone().unwrap());
@@ -569,7 +596,17 @@ mod tests {
                         let mut fake = shared.lock().unwrap();
                         let tabs = fake.tabs.clone();
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-                        let ctx = Ctx { enabled: true, localhost: true, now, tabs: &tabs, profile_on: false, profile: None, tabs_on: false, yours: &[] };
+                        let ctx = Ctx {
+                            enabled: true,
+                            localhost: true,
+                            now,
+                            tabs: &tabs,
+                            profile_on: false,
+                            profile: None,
+                            tabs_on: false,
+                            yours: &[],
+                            lockdown: &|_| false,
+                        };
                         let effects = fake.ctl.call(conn, client, session, tool, reply, &ctx);
                         shell(&mut fake, effects);
                     }
@@ -606,6 +643,14 @@ mod tests {
             );
             assert_eq!(run("click 'sign in'"), 0);
             assert_eq!(run("do 'snap; links --match rust; read --match x'"), 0);
+            assert_eq!(run("-q fill 'sign in' Ada 2 true"), 0);
+            assert!(fake.lock().unwrap().scripts.last().unwrap().contains("act = { kind: 'fill', fields: [[1, \"Ada\"], [2, \"true\"]], submit: false };"));
+            assert_eq!(run("-q hover link:Rust"), 0);
+            assert!(
+                fake.lock().unwrap().scripts.last().unwrap().starts_with("if (!(location.origin")
+                    && fake.lock().unwrap().scripts.last().unwrap().contains("const target = 2,")
+            );
+            assert!(fake.lock().unwrap().scripts.last().unwrap().contains("act = { kind: 'hover' };"));
             assert_eq!(fake.lock().unwrap().asked.len(), 2, "no new question in later runs");
 
             assert_eq!(run("stop"), 0);

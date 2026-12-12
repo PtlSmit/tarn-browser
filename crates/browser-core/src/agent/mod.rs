@@ -9,7 +9,7 @@ pub mod control;
 pub mod mcp;
 pub mod snapshot;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -26,6 +26,7 @@ pub const MAX_WAIT_MS: u32 = 10_000;
 pub const MAX_ANSWER_BYTES: usize = 48 * 1024;
 pub const SCREENSHOT_WIDTH: f64 = 1280.;
 pub const MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_FILL_FIELDS: usize = 50;
 const MAX_LOG: usize = 200;
 const MAX_URL_BYTES: usize = 2048;
 
@@ -46,12 +47,12 @@ pub const STILL_RUNNING: &str = "The agent's previous call is still running; try
 pub const FULL: &str = "Too many agent connections are open.";
 pub const LOCKED: &str = "Tarn cannot read or act on this page (Lockdown, or no page loaded).";
 /// The switch's description in Settings › Extensions & AI, as every client shows it.
-pub const DETAIL: &str = "An AI agent on this computer, such as Claude Code or Codex, can browse for you in a window of its own that keeps nothing. You allow each agent, each site and each click on a page with a filled password or payment field; it never types passwords. Pause or Stop it in the bar at the top of its window.";
-pub const DETAIL_PROFILE: &str = "When an agent connects, you may let it open its own tabs in the profile of your front window, signed in with that profile's cookies. It still needs your approval for each site, gets no extensions, passkeys or saved passwords, and leaves no history.";
+pub const DETAIL: &str = "An AI agent on this computer, such as Claude Code or Codex, can browse for you in a window of its own that keeps nothing. You allow each agent, each site and each click on a page with a filled password or payment field, or choose Allow All in its bar to skip those questions until the session ends; it never types passwords. Pause or Stop it in the bar at the top of its window.";
+pub const DETAIL_PROFILE: &str = "When an agent connects, you may let it open its own tabs in the profile of your front window, signed in with that profile's cookies. It still needs your approval for each site unless you choose Allow All for that session, gets no extensions, passkeys or saved passwords, and leaves no history.";
 /// The switch in Settings › Extensions & AI that turns on every AI feature at once, as every client shows it.
 pub const FULL_ACCESS: &str = "Give AI full access";
-pub const DETAIL_FULL_ACCESS: &str = "Turns on, at once, agent control and, where the assistant is offered, the assistant for this profile. Letting agents use your profile or your tabs keeps its own switch. Tarn still asks you before each agent, each site, each file upload and each click on a page with a filled password or payment field.";
-pub const DETAIL_TABS: &str = "When an agent connects, you may let it use the web pages in your open tabs, private ones excepted. It still needs your approval for each site, and a bar with Stop shows in every window while it does.";
+pub const DETAIL_FULL_ACCESS: &str = "Turns on, at once, agent control and, where the assistant is offered, the assistant for this profile. Letting agents use your profile or your tabs keeps its own switch. Tarn still asks you before each agent, and before each site, each file upload and each click on a page with a filled password or payment field unless you choose Allow All for that session.";
+pub const DETAIL_TABS: &str = "When an agent connects, you may let it use the web pages in your open tabs, private ones excepted. It still needs your approval for each site unless you choose Allow All for that session, and a bar with Stop shows in every window while it does.";
 
 /// How to add the Tarn at `exe` to each agent: its name, where the text goes and the text, the
 /// path quoted for a shell and as a TOML basic string.
@@ -98,11 +99,29 @@ pub enum Key {
     ArrowRight,
     PageUp,
     PageDown,
+    Home,
+    End,
+    Delete,
+    Space,
 }
 
 impl Key {
-    pub const ALL: [Key; 10] =
-        [Key::Enter, Key::Tab, Key::Escape, Key::Backspace, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::PageUp, Key::PageDown];
+    pub const ALL: [Key; 14] = [
+        Key::Enter,
+        Key::Tab,
+        Key::Escape,
+        Key::Backspace,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Home,
+        Key::End,
+        Key::Delete,
+        Key::Space,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -116,11 +135,63 @@ impl Key {
             Key::ArrowRight => "ArrowRight",
             Key::PageUp => "PageUp",
             Key::PageDown => "PageDown",
+            Key::Home => "Home",
+            Key::End => "End",
+            Key::Delete => "Delete",
+            Key::Space => "Space",
         }
     }
 
     pub fn parse(name: &str) -> Option<Key> {
-        Key::ALL.into_iter().find(|k| k.name() == name)
+        Key::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// A key press: a key name or one visible character, with the modifiers held, written as
+/// `Control+Shift+k`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Press {
+    pub key: String,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+}
+
+impl Press {
+    pub fn parse(combo: &str) -> Option<Press> {
+        let (mods, key) = match combo {
+            "+" => (None, "+"),
+            _ if combo.ends_with("++") => (Some(&combo[..combo.len() - 2]), "+"),
+            _ => combo.rsplit_once('+').map_or((None, combo), |(mods, key)| (Some(mods), key)),
+        };
+        let key = match Key::parse(key) {
+            Some(named) => named.name().to_owned(),
+            None => {
+                let mut chars = key.chars();
+                let c = chars
+                    .next()
+                    .filter(|c| chars.next().is_none() && !c.is_whitespace() && !c.is_control() && !store::is_bidi(*c) && !store::is_invisible(*c))?;
+                c.to_string()
+            }
+        };
+        let mut press = Press { key, ..Press::default() };
+        for word in mods.into_iter().flat_map(|m| m.split('+')) {
+            let held = match word.to_ascii_lowercase().as_str() {
+                "control" | "ctrl" => &mut press.ctrl,
+                "alt" | "option" => &mut press.alt,
+                "shift" => &mut press.shift,
+                "meta" | "cmd" | "command" => &mut press.meta,
+                _ => return None,
+            };
+            *held = true;
+        }
+        Some(press)
+    }
+
+    pub fn name(&self) -> String {
+        let mods = [(self.ctrl, "Control"), (self.alt, "Alt"), (self.shift, "Shift"), (self.meta, "Meta")];
+        mods.iter().filter(|(on, _)| *on).map(|(_, name)| *name).chain([self.key.as_str()]).collect::<Vec<_>>().join("+")
     }
 }
 
@@ -140,7 +211,9 @@ pub enum Tool {
     Point { tab: u32, x: u32, y: u32, to: Option<(u32, u32)> },
     Type { tab: u32, target: u32, text: String, submit: bool },
     Select { tab: u32, target: u32, value: String },
-    PressKey { tab: u32, key: Key },
+    PressKey { tab: u32, key: Press },
+    Hover { tab: u32, target: u32 },
+    FillForm { tab: u32, fields: Vec<(u32, String)>, submit: bool },
     Scroll { tab: u32, target: Option<u32>, down: bool },
     WaitFor { tab: u32, text: Option<String>, ms: u32 },
     AskUser { message: String },
@@ -167,6 +240,8 @@ impl Tool {
             Tool::Type { .. } => "type",
             Tool::Select { .. } => "select",
             Tool::PressKey { .. } => "press_key",
+            Tool::Hover { .. } => "hover",
+            Tool::FillForm { .. } => "fill_form",
             Tool::Scroll { .. } => "scroll",
             Tool::WaitFor { .. } => "wait_for",
             Tool::AskUser { .. } => "ask_user",
@@ -204,6 +279,8 @@ impl Tool {
             | Tool::Type { tab, .. }
             | Tool::Select { tab, .. }
             | Tool::PressKey { tab, .. }
+            | Tool::Hover { tab, .. }
+            | Tool::FillForm { tab, .. }
             | Tool::Scroll { tab, .. }
             | Tool::WaitFor { tab, .. }
             | Tool::UploadFile { tab, .. } => Some(*tab),
@@ -222,6 +299,8 @@ impl Tool {
                 | Tool::Type { .. }
                 | Tool::Select { .. }
                 | Tool::PressKey { .. }
+                | Tool::Hover { .. }
+                | Tool::FillForm { .. }
                 | Tool::Scroll { .. }
                 | Tool::WaitFor { text: Some(_), .. }
                 | Tool::UploadFile { .. }
@@ -447,6 +526,16 @@ pub fn web_site(url: &Url) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| site_of(url)).flatten()
 }
 
+fn host_key(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether the gate on an agent's tab, holding `allowed` (`Session::allowed_sites`), lets a
+/// page-started navigation to `url` through: its site was allowed, or Allow All let its host through.
+pub fn gate_lets(allowed: &HashSet<String>, url: &Url) -> bool {
+    site_of(url).is_none_or(|site| allowed.contains(&site) || url.host_str().is_some_and(|h| allowed.contains(&format!("={}", host_key(h)))))
+}
+
 /// The site a grant covers: the registrable domain, or the host itself for an address or a name
 /// without a public suffix.
 pub fn site_of(url: &Url) -> Option<String> {
@@ -484,6 +573,15 @@ pub struct Session<K> {
     pub client: String,
     pub paused: bool,
     sites: HashMap<String, bool>,
+    /// The user chose Allow All: every site is let through and nothing asks until the session ends
+    /// or the user chooses Ask Again.
+    all: bool,
+    /// The sites only Allow All let through, asked again after Ask Again.
+    unasked: HashSet<String>,
+    /// The hosts of those sites Allow All let through, each checked against Lockdown on its own.
+    hosts: HashMap<String, String>,
+    /// Allow All let a new host through since the shell last heard the gate's list.
+    pub(crate) fresh: bool,
     tabs: Vec<(u32, K)>,
     opened: Vec<K>,
     next_tab: u32,
@@ -505,6 +603,10 @@ impl<K: Copy + PartialEq> Session<K> {
             client,
             paused: false,
             sites: HashMap::new(),
+            all: false,
+            unasked: HashSet::new(),
+            hosts: HashMap::new(),
+            fresh: false,
             tabs: Vec::new(),
             opened: Vec::new(),
             next_tab: 1,
@@ -517,8 +619,9 @@ impl<K: Copy + PartialEq> Session<K> {
     }
 
     /// Whether `tool` may run now. `page` is the address the tool's tab shows, `localhost_allowed`
-    /// the user's choice for links from other apps, `charge` counts it against the rate limit.
-    pub fn check(&mut self, tool: &Tool, page: Option<&Url>, localhost_allowed: bool, now: i64, charge: bool) -> Verdict {
+    /// the user's choice for links from other apps, `charge` counts it against the rate limit and
+    /// `lockdown` tells an address at Lockdown, which Allow All never lets through.
+    pub fn check(&mut self, tool: &Tool, page: Option<&Url>, localhost_allowed: bool, now: i64, charge: bool, lockdown: &dyn Fn(&Url) -> bool) -> Verdict {
         self.last = now;
         while self.calls.front().is_some_and(|at| now - at >= 1000) {
             self.calls.pop_front();
@@ -548,24 +651,26 @@ impl<K: Copy + PartialEq> Session<K> {
             let Some(site) = page.and_then(web_site) else {
                 return Verdict::Deny("An agent may use only web pages of the user's tabs.".into());
             };
-            if !tool.touches_page() {
-                match self.sites.get(&site) {
+            if !tool.touches_page()
+                && let Some(page) = page
+            {
+                match self.granted(page, lockdown(page)) {
                     Some(true) => {}
                     Some(false) => return Verdict::Deny(DENIED.into()),
                     None => return Verdict::AskSite(site),
                 }
             }
         }
-        let site = match tool.target_url() {
+        let url = match tool.target_url() {
             Some(raw) => match agent_url(raw, localhost_allowed) {
-                Some(url) => site_of(&url),
+                Some(url) => Some(url),
                 None => return Verdict::Deny("Tarn does not let an agent open this address.".into()),
             },
-            None if tool.touches_page() => page.and_then(site_of),
+            None if tool.touches_page() => page.cloned(),
             None => None,
         };
-        match site {
-            Some(site) => match self.sites.get(&site) {
+        match url.as_ref().and_then(|u| site_of(u).map(|site| (u, site))) {
+            Some((url, site)) => match self.granted(url, lockdown(url)) {
                 Some(true) => Verdict::Allow,
                 Some(false) if self.mode == Mode::Tabs && tool.target_url().is_none() => Verdict::Deny(DENIED.into()),
                 Some(false) => Verdict::Deny(format!("The user did not allow the agent on {site}.")),
@@ -576,13 +681,70 @@ impl<K: Copy + PartialEq> Session<K> {
     }
 
     pub fn answer_site(&mut self, site: &str, allowed: bool) {
+        self.unasked.remove(site);
         self.sites.insert(site.to_string(), allowed);
     }
 
+    /// The grant of `url`'s site, `locked` when `url` is at Lockdown: a grant only Allow All gave
+    /// holds for no address at Lockdown.
+    fn granted(&mut self, url: &Url, locked: bool) -> Option<bool> {
+        let site = site_of(url)?;
+        if locked && self.unasked.contains(&site) {
+            return None;
+        }
+        if self.pass(url, locked) { Some(true) } else { self.sites.get(&site).copied() }
+    }
+
+    /// Under Allow All, lets `url` through unless the user denied its site or it is at Lockdown
+    /// (`locked`), and answers whether it passes.
+    pub(crate) fn pass(&mut self, url: &Url, locked: bool) -> bool {
+        let Some(site) = site_of(url) else { return false };
+        if !self.all || locked || self.sites.get(&site) == Some(&false) {
+            return false;
+        }
+        if self.sites.insert(site.clone(), true).is_none() {
+            self.unasked.insert(site.clone());
+        }
+        if self.unasked.contains(&site) && url.host_str().is_some_and(|h| self.hosts.insert(host_key(h), site.clone()).is_none()) {
+            self.fresh = true;
+        }
+        true
+    }
+
+    /// Whether the agent may use `url` now, `locked` when it is at Lockdown.
+    pub fn may_use(&self, url: &Url, locked: bool) -> bool {
+        site_of(url).is_none_or(|site| match self.sites.get(&site) {
+            Some(true) => !(locked && self.unasked.contains(&site)),
+            Some(false) => false,
+            None => self.all && !locked,
+        })
+    }
+
+    pub fn all(&self) -> bool {
+        self.all
+    }
+
+    pub fn allow_all(&mut self) {
+        self.all = true;
+    }
+
+    /// Ends Allow All: every site only it let through is asked again.
+    pub fn ask_again(&mut self) {
+        self.all = false;
+        for site in self.unasked.drain() {
+            self.sites.remove(&site);
+        }
+        self.hosts.clear();
+    }
+
+    /// What the gate on the agent's tabs lets through (`gate_lets`): the sites the user allowed and,
+    /// as `=host`, each host Allow All let through.
     pub fn allowed_sites(&self) -> Vec<String> {
-        let mut sites: Vec<String> = self.sites.iter().filter(|(_, allowed)| **allowed).map(|(site, _)| site.clone()).collect();
-        sites.sort();
-        sites
+        let sites = self.sites.iter().filter(|(site, allowed)| **allowed && !self.unasked.contains(*site)).map(|(site, _)| site.clone());
+        let hosts = self.hosts.iter().filter(|(_, site)| self.unasked.contains(*site)).map(|(h, _)| format!("={h}"));
+        let mut list: Vec<String> = sites.chain(hosts).collect();
+        list.sort();
+        list
     }
 
     pub fn site_allowed(&self, site: &str) -> Option<bool> {
@@ -698,6 +860,25 @@ pub fn client_name(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_lets_allowed_sites_and_only_the_hosts_allow_all_passed() {
+        let allowed: HashSet<String> = ["a.test".to_owned(), "=www.b.test".to_owned()].into();
+        let lets = |u: &str| gate_lets(&allowed, &Url::parse(u).unwrap());
+        assert!(lets("https://a.test/x") && lets("https://sub.a.test/") && lets("https://WWW.B.TEST./") && lets("about:blank"));
+        assert!(!lets("https://b.test/") && !lets("https://bank.b.test/") && !lets("https://c.test/"));
+    }
+
+    #[test]
+    fn a_press_names_its_modifiers_in_one_order() {
+        let press = Press::parse("cmd+SHIFT+k").unwrap();
+        assert_eq!(press.name(), "Shift+Meta+k");
+        assert_eq!(Press::parse("Control++").unwrap().name(), "Control++");
+        assert_eq!(Press::parse("pagedown").unwrap().name(), "PageDown");
+        for bad in ["", "Control+", "+Enter", "Super+a", "Enter+a", "ab", "\u{200b}"] {
+            assert_eq!(Press::parse(bad), None, "{bad}");
+        }
+    }
+
     /// A folder for upload tests. Windows keeps its temporary folder under `AppData`, which uploads refuse.
     pub(super) fn upload_dir() -> tempfile::TempDir {
         let builder = tempfile::Builder::new().prefix("tarn").clone();
@@ -716,15 +897,15 @@ mod tests {
     fn a_new_site_asks_and_the_answer_holds_for_the_session() {
         let mut s = session();
         let open = Tool::TabOpen { url: "https://shop.example.co.uk/cart".into() };
-        assert_eq!(s.check(&open, None, false, 0, true), Verdict::AskSite("example.co.uk".into()));
+        assert_eq!(s.check(&open, None, false, 0, true, &|_| false), Verdict::AskSite("example.co.uk".into()));
         s.answer_site("example.co.uk", true);
-        assert_eq!(s.check(&open, None, false, 2000, true), Verdict::Allow);
+        assert_eq!(s.check(&open, None, false, 2000, true, &|_| false), Verdict::Allow);
         let t = s.add_tab(7);
         let read = Tool::ReadText { tab: t };
-        assert_eq!(s.check(&read, Some(&url("https://www.example.co.uk/")), false, 4000, true), Verdict::Allow);
-        assert_eq!(s.check(&read, Some(&url("https://evil.test/")), false, 6000, true), Verdict::AskSite("evil.test".into()));
+        assert_eq!(s.check(&read, Some(&url("https://www.example.co.uk/")), false, 4000, true, &|_| false), Verdict::Allow);
+        assert_eq!(s.check(&read, Some(&url("https://evil.test/")), false, 6000, true, &|_| false), Verdict::AskSite("evil.test".into()));
         s.answer_site("evil.test", false);
-        assert!(matches!(s.check(&read, Some(&url("https://a.evil.test/")), false, 8000, true), Verdict::Deny(_)));
+        assert!(matches!(s.check(&read, Some(&url("https://a.evil.test/")), false, 8000, true, &|_| false), Verdict::Deny(_)));
     }
 
     #[test]
@@ -733,8 +914,8 @@ mod tests {
         s.answer_site("example.com", true);
         let t = s.add_tab(1);
         let click = Tool::Click { tab: t, target: 3 };
-        assert_eq!(s.check(&click, Some(&url("https://example.com/")), false, 0, true), Verdict::Allow);
-        assert_eq!(s.check(&click, Some(&url("https://login.other.test/")), false, 2000, true), Verdict::AskSite("other.test".into()));
+        assert_eq!(s.check(&click, Some(&url("https://example.com/")), false, 0, true, &|_| false), Verdict::Allow);
+        assert_eq!(s.check(&click, Some(&url("https://login.other.test/")), false, 2000, true, &|_| false), Verdict::AskSite("other.test".into()));
     }
 
     #[test]
@@ -743,7 +924,7 @@ mod tests {
         let t = s.add_tab(1);
         s.answer_site("example.com", true);
         let page = url("https://example.com/");
-        assert_eq!(s.check(&Tool::Snapshot { tab: t, changes: false, remember: true }, Some(&page), false, 0, true), Verdict::Allow);
+        assert_eq!(s.check(&Tool::Snapshot { tab: t, changes: false, remember: true }, Some(&page), false, 0, true, &|_| false), Verdict::Allow);
         for (i, tool) in [
             Tool::Click { tab: t, target: 1 },
             Tool::Navigate { tab: t, url: "https://example.com/".into() },
@@ -752,21 +933,21 @@ mod tests {
         .iter()
         .enumerate()
         {
-            assert!(matches!(s.check(tool, Some(&page), false, 2000 * (i as i64 + 1), true), Verdict::Deny(_)), "{tool:?}");
+            assert!(matches!(s.check(tool, Some(&page), false, 2000 * (i as i64 + 1), true, &|_| false), Verdict::Deny(_)), "{tool:?}");
         }
     }
 
     #[test]
     fn only_the_agents_own_tabs_and_up_to_the_limit() {
         let mut s = session();
-        assert!(matches!(s.check(&Tool::ReadText { tab: 1 }, None, false, 0, true), Verdict::Deny(_)));
+        assert!(matches!(s.check(&Tool::ReadText { tab: 1 }, None, false, 0, true, &|_| false), Verdict::Deny(_)));
         s.answer_site("example.com", true);
         for i in 0..MAX_TABS {
             s.add_tab(i as u8);
         }
-        assert!(matches!(s.check(&Tool::TabOpen { url: "https://example.com".into() }, None, false, 5000, true), Verdict::Deny(_)));
+        assert!(matches!(s.check(&Tool::TabOpen { url: "https://example.com".into() }, None, false, 5000, true, &|_| false), Verdict::Deny(_)));
         s.remove_tab(0);
-        assert_eq!(s.check(&Tool::TabOpen { url: "https://example.com".into() }, None, false, 10_000, true), Verdict::Allow);
+        assert_eq!(s.check(&Tool::TabOpen { url: "https://example.com".into() }, None, false, 10_000, true, &|_| false), Verdict::Allow);
         assert_eq!(s.id_of(3), Some(4));
     }
 
@@ -787,39 +968,39 @@ mod tests {
             ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "about:blank", "blob:https://a.test/x", "mailto:a@b.c"].iter().enumerate()
         {
             let tool = Tool::TabOpen { url: (*bad).into() };
-            assert!(matches!(s.check(&tool, None, false, 2000 * i as i64, true), Verdict::Deny(_)), "{bad}");
+            assert!(matches!(s.check(&tool, None, false, 2000 * i as i64, true, &|_| false), Verdict::Deny(_)), "{bad}");
         }
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL_BYTES));
-        assert!(matches!(s.check(&Tool::TabOpen { url: long }, None, false, 99_000, true), Verdict::Deny(_)));
+        assert!(matches!(s.check(&Tool::TabOpen { url: long }, None, false, 99_000, true, &|_| false), Verdict::Deny(_)));
     }
 
     #[test]
     fn a_call_rechecked_after_a_question_is_not_charged_again() {
         let mut s = session();
         for _ in 0..MAX_CALLS_PER_SECOND - 1 {
-            s.check(&Tool::TabsList, None, false, 100, true);
+            s.check(&Tool::TabsList, None, false, 100, true, &|_| false);
         }
         let open = Tool::TabOpen { url: "https://a.test/".into() };
-        assert_eq!(s.check(&open, None, false, 200, true), Verdict::AskSite("a.test".into()));
+        assert_eq!(s.check(&open, None, false, 200, true, &|_| false), Verdict::AskSite("a.test".into()));
         s.answer_site("a.test", true);
-        assert_eq!(s.check(&open, None, false, 300, false), Verdict::Allow);
-        assert!(matches!(s.check(&Tool::TabsList, None, false, 400, true), Verdict::Deny(_)));
+        assert_eq!(s.check(&open, None, false, 300, false, &|_| false), Verdict::Allow);
+        assert!(matches!(s.check(&Tool::TabsList, None, false, 400, true, &|_| false), Verdict::Deny(_)));
     }
 
     #[test]
     fn calls_are_rate_limited_per_second() {
         let mut s = session();
         for _ in 0..MAX_CALLS_PER_SECOND {
-            assert_eq!(s.check(&Tool::TabsList, None, false, 100, true), Verdict::Allow);
+            assert_eq!(s.check(&Tool::TabsList, None, false, 100, true, &|_| false), Verdict::Allow);
         }
-        assert!(matches!(s.check(&Tool::TabsList, None, false, 900, true), Verdict::Deny(_)));
-        assert_eq!(s.check(&Tool::TabsList, None, false, 1100, true), Verdict::Allow);
+        assert!(matches!(s.check(&Tool::TabsList, None, false, 900, true, &|_| false), Verdict::Deny(_)));
+        assert_eq!(s.check(&Tool::TabsList, None, false, 1100, true, &|_| false), Verdict::Allow);
     }
 
     #[test]
     fn a_session_idles_out() {
         let mut s = session();
-        s.check(&Tool::TabsList, None, false, 1000, true);
+        s.check(&Tool::TabsList, None, false, 1000, true, &|_| false);
         assert!(!s.idle(1000 + IDLE_MS - 1));
         assert!(s.idle(1000 + IDLE_MS));
     }
