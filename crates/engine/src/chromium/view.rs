@@ -2104,11 +2104,12 @@ wrap_keyboard_handler! {
         }
 
         // After the page has had the key: Chromium opens DevTools with its own keys past `inspectable`.
-        // Ctrl+Shift+C and J are Tarn's Copy Link and Show Downloads, which the shell already had.
+        // Ctrl+Shift+C, I and J are Tarn's Copy Link, Show or Hide Inspector and Show Downloads, which
+        // the shell already had; Chromium acting on I too would close what the shell just opened.
         #[cfg(windows)]
         fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut sys::MSG>) -> i32 {
             let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN && devtools_key(e.modifiers, e.windows_key_code)) else { return 0 };
-            i32::from(matches!(event.windows_key_code, 0x43 | 0x4a) || !tab(self.id).is_some_and(|t| t.inspectable.get()))
+            i32::from(matches!(event.windows_key_code, 0x43 | 0x49 | 0x4a) || !tab(self.id).is_some_and(|t| t.inspectable.get()))
         }
 
         // The page sees a key press only when the shell has no shortcut for it.

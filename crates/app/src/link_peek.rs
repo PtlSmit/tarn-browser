@@ -258,6 +258,13 @@ impl Browser {
         Some((generation, view))
     }
 
+    pub(crate) fn sync_peek_inspectable(&self) {
+        if let Some(view) = &self.link_peek.view {
+            let (private, profile) = self.link_peek.profile.map_or((false, None), |(p, id)| (p, Some(id)));
+            view.set_inspectable(self.inspectable_in(private, profile, view.committed_url().as_ref()));
+        }
+    }
+
     pub(crate) fn on_peek_event(&mut self, generation: u64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         if generation != self.link_peek.generation {
             self.on_auth_event(generation, &event, cx);
@@ -265,6 +272,7 @@ impl Browser {
         }
         match event {
             Event::Committed { url, title, .. } | Event::Finished { url, title, .. } => {
+                self.sync_peek_inspectable();
                 // From here on the peek's own page judges what it loads, also after a rebuild.
                 self.link_peek.opener = Some(url.clone());
                 self.link_peek.url = Some(url);
@@ -425,6 +433,7 @@ impl Browser {
         let view = view.rehost(&host, self.sink(key));
         self.view_prefs(&view);
         self.views.insert(key, Rc::new(view));
+        self.sync_inspectable(key);
         self.attach_tarn(key);
         self.reload_space();
         self.activate(key, window, cx);

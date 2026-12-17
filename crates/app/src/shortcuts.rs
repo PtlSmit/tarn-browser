@@ -151,6 +151,12 @@ impl Keystrokes for Mac {
         parse_keys(raw)
     }
 
+    // Windows takes ⌘ as Ctrl, but ⌥⌘I would be Ctrl+Alt+I, AltGr+I on many layouts, which a page
+    // keeps; Ctrl+Shift+I is the key browsers there use.
+    fn own_default(&self, action: Shortcut) -> Option<&'static str> {
+        (cfg!(windows) && action == Shortcut::ToggleInspector).then_some("mod+shift+i")
+    }
+
     fn fixed(&self, keys: &str) -> bool {
         // ⌘⇥, ⌃⌘Space and the Emacs keys are macOS's own; on Windows ⌘⇥ would land on Ctrl+Tab, Tarn's
         // recent tab, and ⌃E on Ctrl+E, which ⌘E maps to.
@@ -209,6 +215,7 @@ pub(crate) fn gpui_action(action: Shortcut) -> Option<&'static dyn Action> {
         S::TakeScreenshot => &crate::capture::TakeScreenshot,
         S::ToggleReader => &crate::reader::ToggleReader,
         S::PictureInPicture => &crate::capture::PictureInPicture,
+        S::ToggleInspector => &crate::capture::ToggleInspector,
         S::Print => &crate::Print,
         S::BookmarkTab => &crate::BookmarkTab,
         S::ToggleLibrary => &crate::ToggleLibrary,
@@ -613,6 +620,7 @@ mod tests {
             (&crate::ToggleFullScreen, "ctrl-cmd-f"),
             (&crate::StopLoading, "cmd-."),
             (&crate::find_tabs::FindInTabs, "shift-cmd-f"),
+            (&crate::capture::ToggleInspector, if cfg!(windows) { "shift-cmd-i" } else { "alt-cmd-i" }),
         ] {
             assert_eq!(keys(action).map(|k| parse_keys(k).unwrap()), Some(parse_keys(default).unwrap()), "{}", action.name());
         }

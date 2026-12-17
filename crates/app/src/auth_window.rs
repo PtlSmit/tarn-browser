@@ -108,8 +108,19 @@ impl Browser {
         Some((generation, view))
     }
 
+    pub(crate) fn sync_auth_inspectable(&self) {
+        if let Some(auth) = &self.auth
+            && let Some(view) = &auth.view
+        {
+            view.set_inspectable(self.inspectable_in(false, Some(auth.profile), view.committed_url().as_ref()));
+        }
+    }
+
     /// Handles an event of the sign-in window's view; others are dropped.
     pub(crate) fn on_auth_event(&mut self, generation: u64, event: &Event, cx: &mut Context<Self>) {
+        if matches!(event, Event::Committed { .. }) && self.auth.as_ref().is_some_and(|a| a.generation == generation) {
+            self.sync_auth_inspectable();
+        }
         let Some(auth) = self.auth.as_mut().filter(|a| a.generation == generation && a.view.is_some()) else { return };
         match event {
             Event::Committed { url, title, .. } | Event::Finished { url, title, .. } => {
