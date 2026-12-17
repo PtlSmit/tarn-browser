@@ -151,6 +151,14 @@ impl Keystrokes for Mac {
         parse_keys(raw)
     }
 
+    fn parse_binding(&self, action: Shortcut, raw: &str) -> Result<String, &'static str> {
+        let keys = self.parse(raw)?;
+        if cfg!(windows) && action == Shortcut::ToggleInspector {
+            validate_windows_inspector_binding(&keys)?;
+        }
+        Ok(keys)
+    }
+
     // Windows takes ⌘ as Ctrl, but ⌥⌘I would be Ctrl+Alt+I, AltGr+I on many layouts, which a page
     // keeps; Ctrl+Shift+I is the key browsers there use.
     fn own_default(&self, action: Shortcut) -> Option<&'static str> {
@@ -299,6 +307,19 @@ fn to_windows(keys: &str) -> String {
         (false, true) if key.chars().all(|c| c.is_ascii_digit()) => chord(false, true, m.shift, false, key),
         _ => keys.to_owned(),
     }
+}
+
+fn validate_windows_inspector_binding(keys: &str) -> Result<(), &'static str> {
+    let message = "Choose an Inspector shortcut that works inside a page, such as Ctrl+Shift+I.";
+    if Keystroke::parse(keys).map_err(|_| message)?.modifiers.function {
+        return Err(message);
+    }
+    let chord = Keystroke::parse(&to_windows(keys)).map_err(|_| message)?;
+    let m = chord.modifiers;
+    if !engine::windows_shortcuts::binding_reaches_shell(m.control, m.alt, m.shift, &chord.key) {
+        return Err(message);
+    }
+    Ok(())
 }
 
 fn from_windows(keys: &str) -> String {
@@ -625,6 +646,32 @@ mod tests {
             assert_eq!(keys(action).map(|k| parse_keys(k).unwrap()), Some(parse_keys(default).unwrap()), "{}", action.name());
         }
         assert!(sections().iter().all(|(_, rows)| rows.iter().all(|(_, keys)| !matches!(keys, Keys::Bound(Shortcut::CommandBar)))));
+    }
+
+    #[test]
+    fn windows_inspector_bindings_must_reach_a_focused_page() {
+        for keys in ["cmd-shift-i", "cmd-shift-k", "cmd-.", "ctrl-cmd-k", "cmd-f1", "cmd-f24", "cmd-insert"] {
+            assert!(validate_windows_inspector_binding(keys).is_ok(), "{keys}");
+        }
+        for keys in ["cmd-alt-shift-i", "cmd-v", "cmd-left", "cmd-menu", "ctrl-cmd-f", "cmd-f25", "cmd-unknown", "fn-ctrl-k", "fn-cmd-shift-i"] {
+            assert!(validate_windows_inspector_binding(keys).is_err(), "{keys}");
+        }
+        let stored = HashMap::from([(Shortcut::ToggleInspector.setting_key(), "cmd-alt-shift-i".to_owned())]);
+        let map = core::keymap(&MAC, &stored);
+        let keys = map.iter().find(|(_, action)| *action == Shortcut::ToggleInspector).map(|(keys, _)| keys);
+        let expected = if cfg!(windows) { core::default(&MAC, Shortcut::ToggleInspector) } else { "alt-cmd-shift-i".to_owned() };
+        assert_eq!(keys, Some(&expected));
+        if cfg!(windows) {
+            let disk = store::Store::open_in_memory().unwrap();
+            let action = Shortcut::ToggleInspector;
+            for raw in ["cmd-alt-shift-i", "cmd-f25", "fn-ctrl-k"] {
+                assert!(core::save(&MAC, &disk, action, raw).is_err(), "{raw}");
+                disk.set_setting(&action.setting_key(), raw).unwrap();
+                assert!(core::keymap(&MAC, &core::stored(&disk)).contains(&(expected.clone(), action)), "{raw}");
+            }
+            core::save(&MAC, &disk, action, "cmd-f24").unwrap();
+            assert!(core::keymap(&MAC, &core::stored(&disk)).contains(&("cmd-f24".to_owned(), action)));
+        }
     }
 
     #[test]

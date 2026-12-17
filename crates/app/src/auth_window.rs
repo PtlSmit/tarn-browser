@@ -9,7 +9,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
     App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    WindowHandle, div, px,
+    WindowHandle, div, prelude::FluentBuilder, px,
 };
 use store::Id;
 use ui::controls::{button, open_movable_popup};
@@ -239,6 +239,26 @@ impl Render for AuthWindow {
             .text_color(Theme::text())
             .child(header)
             .child(div().flex_1().mx(px(PAD)).mb(px(PAD)).rounded(px(page_corner() as f32)).bg(Theme::page()));
-        div().size_full().track_focus(&self.focus).on_action(cx.listener(|this, _: &crate::CloseTab, _, cx| this.cancel(cx))).child(card).into_any_element()
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::CloseTab, _, cx| this.cancel(cx)))
+            .when(cfg!(windows), |d| {
+                d.on_action(cx.listener(|this, _: &crate::capture::ToggleInspector, window, cx| {
+                    let id = window.window_handle().window_id();
+                    this.browser
+                        .read_with(cx, |b, _| {
+                            if let Some(auth) = b.auth.as_ref().filter(|a| a.window.is_some_and(|w| w.window_id() == id))
+                                && let Some(view) = &auth.view
+                                && b.inspectable_in(false, Some(auth.profile), view.committed_url().as_ref())
+                            {
+                                view.toggle_inspector();
+                            }
+                        })
+                        .ok();
+                }))
+            })
+            .child(card)
+            .into_any_element()
     }
 }

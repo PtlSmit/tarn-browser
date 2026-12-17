@@ -318,6 +318,9 @@ pub trait Keystrokes {
     fn offered(&self, action: Action) -> bool;
     fn written(&self, keys: &str) -> String;
     fn parse(&self, raw: &str) -> Result<String, &'static str>;
+    fn parse_binding(&self, _action: Action, raw: &str) -> Result<String, &'static str> {
+        self.parse(raw)
+    }
     fn fixed(&self, keys: &str) -> bool;
     fn same(&self, a: &str, b: &str) -> bool {
         a == b
@@ -345,7 +348,7 @@ pub fn conflict(k: &impl Keystrokes, keys: &str, action: Action, keymap: &[(Stri
 }
 
 pub fn keymap(k: &impl Keystrokes, stored: &HashMap<String, String>) -> Vec<(String, Action)> {
-    let chosen = |action: Action| stored.get(&action.setting_key()).and_then(|keys| k.parse(keys).ok());
+    let chosen = |action: Action| stored.get(&action.setting_key()).and_then(|keys| k.parse_binding(action, keys).ok());
     let mut keymap: Vec<(String, Action)> = rebindable(k).map(|(_, a)| (chosen(a).unwrap_or_else(|| default(k, a)), a)).collect();
     // A fallback can collide with a row already checked, so repeat until nothing changes.
     let mut changed = true;
@@ -367,7 +370,7 @@ pub fn stored(disk: &store::Store) -> HashMap<String, String> {
 }
 
 pub fn save(k: &impl Keystrokes, disk: &store::Store, action: Action, raw: &str) -> Result<(), String> {
-    let keys = k.parse(raw).map_err(str::to_owned)?;
+    let keys = k.parse_binding(action, raw).map_err(str::to_owned)?;
     if let Some(user) = conflict(k, &keys, action, &keymap(k, &stored(disk))) {
         return Err(format!("{} is already used by {user}.", k.display(&keys)));
     }

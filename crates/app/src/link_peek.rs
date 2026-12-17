@@ -700,6 +700,22 @@ impl Render for LinkPeekWindow {
             .on_action(cx.listener(|this, _: &crate::OpenFile, _, cx| this.move_to_tab(cx)))
             .on_action(cx.listener(|this, _: &OpenInTarn, _, cx| this.move_to_tab(cx)))
             .on_action(cx.listener(|this, _: &crate::CloseTab, _, cx| this.close(cx)))
+            .when(cfg!(windows), |d| {
+                d.on_action(cx.listener(|this, _: &crate::capture::ToggleInspector, window, cx| {
+                    let id = window.window_handle().window_id();
+                    this.browser
+                        .read_with(cx, |b, _| {
+                            let peek = &b.link_peek;
+                            if peek.window.is_some_and(|w| w.window_id() == id)
+                                && let (Some((private, profile)), Some(view)) = (peek.profile, &peek.view)
+                                && b.inspectable_in(private, Some(profile), view.committed_url().as_ref())
+                            {
+                                view.toggle_inspector();
+                            }
+                        })
+                        .ok();
+                }))
+            })
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<PeekResize>, window, cx| {
                 let PeekResize(right, bottom) = *e.drag(cx);
                 this.resize_to(e.event.position, (right, bottom), window, cx);
