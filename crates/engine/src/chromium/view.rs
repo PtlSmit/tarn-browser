@@ -2093,12 +2093,15 @@ wrap_keyboard_handler! {
         fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, os_event: Option<&mut sys::MSG>, _is_keyboard_shortcut: Option<&mut i32>) -> i32 {
             let (Some(event), Some(msg)) = (event, os_event) else { return 0 };
             if event.type_ == KeyEventType::RAWKEYDOWN && forwarded(event.modifiers, event.windows_key_code) && !history_key(event.modifiers, event.windows_key_code) {
-                // SAFETY: `msg.hwnd` is Chromium's window inside the shell window, on this thread; the key
-                // state the shell reads is still this key press's.
-                unsafe {
-                    let root = GetAncestor(msg.hwnd.0.cast(), GA_ROOT);
-                    SendMessageW(root, msg.message, msg.wParam as usize, msg.lParam as isize);
-                }
+                let extension_page = tab(self.id).is_some_and(|t| t.tarn.borrow().page.is_some());
+                super::with_extension_key(extension_page, || {
+                    // SAFETY: Chromium's window is inside the shell on this thread. The synchronous
+                    // dispatch lets the shell read the key state from this press.
+                    unsafe {
+                        let root = GetAncestor(msg.hwnd.0.cast(), GA_ROOT);
+                        SendMessageW(root, msg.message, msg.wParam as usize, msg.lParam as isize);
+                    }
+                });
             }
             0
         }

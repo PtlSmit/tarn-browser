@@ -1106,11 +1106,24 @@ define_class!(
                 cert_exceptions: state.cert_exceptions.clone(),
                 ..DelegateState::new(Rc::new(|_| {}), state.site_for.clone(), state.level, state.filtered, state.downloads.clone(), true)
             };
-            // SAFETY: main thread; WKPreferences implements copyWithZone: and copy returns an
-            // owned copy. Keep WebKit's popup configuration, but give the popup its own
-            // preferences so changing inspection eligibility cannot change its opener's.
+            // SAFETY: WebKit supplies a live configuration on the main thread.
+            let preferences = unsafe { configuration.preferences() };
+            let copied = if preferences.respondsToSelector(sel!(copy)) && preferences.respondsToSelector(sel!(copyWithZone:)) {
+                // SAFETY: main thread; both selectors required for copying have been checked.
+                let copy: Option<Retained<objc2_web_kit::WKPreferences>> = unsafe { msg_send![&*preferences, copy] };
+                copy.filter(|prefs| !std::ptr::eq(&**prefs, &*preferences))
+            } else {
+                None
+            };
+            let prefs = copied.unwrap_or_else(|| {
+                // SAFETY: the source preferences are live and WebKit calls this on the main thread.
+                let (fresh, safe_browsing) = unsafe { (objc2_web_kit::WKPreferences::new(mtm), preferences.isFraudulentWebsiteWarningEnabled()) };
+                crate::webview::configure_page_preferences(&fresh, safe_browsing);
+                crate::webview::set_passkey_preferences(&fresh, false);
+                fresh
+            });
+            // SAFETY: main thread; the popup has its own preferences and retains WebKit's configuration.
             let view = unsafe {
-                let prefs: Retained<objc2_web_kit::WKPreferences> = msg_send![&*configuration.preferences(), copy];
                 crate::webview::set_local_inspector(&prefs, false);
                 configuration.setPreferences(&prefs);
                 WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, configuration)
